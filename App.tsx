@@ -88,9 +88,11 @@ export default function App() {
         setConnected(true);
         setConnectionMode(verified.mode);
         setConnectionState(
-          verified.mode === 'cloud-relay'
-            ? '원격 HTTPS 중계 연결됨 (모바일 데이터 사용 가능)'
-            : '로컬 테스트 PC 서버 연결됨',
+          verified.mode === 'google-apps-script'
+            ? '구글 시트(Apps Script) 연결됨 (LTE/5G 사용 가능)'
+            : verified.mode === 'cloud-relay'
+              ? '원격 HTTPS 중계 연결됨 (모바일 데이터 사용 가능)'
+              : '로컬 테스트 PC 서버 연결됨',
         );
         await synchronize(syncRepository, makeTransport(connection));
         await refresh();
@@ -138,9 +140,11 @@ export default function App() {
       setConnected(true);
       setConnectionMode(verified.mode);
       setConnectionState(
-        verified.mode === 'cloud-relay'
-          ? '원격 HTTPS 중계 연결됨 (모바일 데이터 사용 가능)'
-          : '로컬 테스트 PC 서버 연결됨',
+        verified.mode === 'google-apps-script'
+          ? '구글 시트(Apps Script) 연결됨 (LTE/5G 사용 가능)'
+          : verified.mode === 'cloud-relay'
+            ? '원격 HTTPS 중계 연결됨 (모바일 데이터 사용 가능)'
+            : '로컬 테스트 PC 서버 연결됨',
       );
       setScreen('entry');
       showAlert('연결 완료', '재고관리 서버에 연결되었습니다.');
@@ -319,7 +323,13 @@ export default function App() {
             </View>
             <View style={[styles.badge, connected && styles.badgeOn]}>
               <Text style={[styles.badgeText, connected && styles.badgeTextOn]}>
-                {connected ? (connectionMode === 'cloud-relay' ? 'LTE/원격' : '로컬연동') : '오프라인'}
+                {connected
+                  ? connectionMode === 'google-apps-script'
+                    ? '구글연동'
+                    : connectionMode === 'cloud-relay'
+                      ? 'LTE/원격'
+                      : '로컬연동'
+                  : '오프라인'}
               </Text>
             </View>
           </View>
@@ -542,16 +552,16 @@ export default function App() {
             <View style={styles.card}>
               <Text style={styles.cardTitle}>재고 서버 연결</Text>
               <Text style={styles.subtitle}>
-                모바일 데이터(LTE/5G) 사용 시 원격 HTTPS 중계 주소를, 같은 네트워크 테스트 시 로컬 PC 주소를 입력하세요.
+                구글 Apps Script 웹 앱 URL(https://script.google.com/macros/...) 또는 로컬 테스트 주소를 입력하세요.
               </Text>
-              <Text style={styles.label}>서버 주소</Text>
+              <Text style={styles.label}>서버 / Apps Script 주소</Text>
               <TextInput
                 accessibilityLabel="서버 주소"
                 testID="server-url"
                 autoCapitalize="none"
                 autoCorrect={false}
                 style={styles.input}
-                placeholder="https://inventory-https-relay.xxx.workers.dev"
+                placeholder="https://script.google.com/macros/s/.../exec"
                 placeholderTextColor="#8b9a9f"
                 value={serverUrl}
                 onChangeText={setServerUrl}

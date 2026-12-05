@@ -28,6 +28,10 @@ export type LookupResult =
 const configKey = 'inventory_connection_v2';
 const legacyConfigKey = 'inventory_demo_connection_v1';
 
+export function isAppsScriptUrl(url: string): boolean {
+  return /^https:\/\/script\.google\.com\/macros\//i.test(url.trim());
+}
+
 export function validateConnection(url: string, code: string): Connection {
   const address = url.trim().replace(/\/+$/, '');
   const trimmedCode = code.trim();
@@ -36,7 +40,7 @@ export function validateConnection(url: string, code: string): Connection {
     throw new Error('연결 코드(8자리 이상)를 입력하세요.');
   }
 
-  // Production / LTE-5G Cloud Relay over HTTPS
+  // Google Apps Script or Cloud Relay over HTTPS
   if (/^https:\/\/[a-z0-9.-]+(?::\d{1,5})?(?:\/[^\s]*)?$/i.test(address)) {
     return { url: address, code: trimmedCode };
   }
@@ -44,7 +48,7 @@ export function validateConnection(url: string, code: string): Connection {
   // Local / LAN test server over private HTTP
   const match = /^http:\/\/([a-z0-9.]+)(?::(\d{1,5}))?$/i.exec(address);
   if (!match) {
-    throw new Error('원격 서버는 https:// 주소, 로컬 테스트는 http://192.168.x.x:8765 형식으로 입력하세요.');
+    throw new Error('구글 Apps Script는 https://script.google.com/... 주소, 로컬 테스트는 http://192.168.x.x:8765 형식으로 입력하세요.');
   }
   const host = match[1].toLowerCase();
   const privateAddress =
@@ -85,7 +89,40 @@ export async function saveConnection(connection: Connection): Promise<void> {
   await SecureStore.setItemAsync(configKey, serialized);
 }
 
-async function request<T>(connection: Connection, path: string, body?: unknown): Promise<T> {
+async function appsScriptCall<T>(connection: Connection, action: string, extra: Record<string, unknown> = {}): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30_000);
+  try {
+    // Use text/plain so browsers send a CORS simple request without OPTIONS preflight!
+    const response = await fetch(connection.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action, token: connection.code, ...extra }),
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    const textBody = await response.text();
+    let payload: Record<string, unknown>;
+    try {
+      payload = JSON.parse(textBody);
+    } catch {
+      throw new Error('구글 Apps Script 응답을 읽지 못했습니다. 배포 권한(모든 사용자)을 확인하세요.');
+    }
+    if (!response.ok || typeof payload.error === 'string') {
+      throw new Error(typeof payload.error === 'string' ? payload.error : '구글 Apps Script 연결을 확인하세요.');
+    }
+    return payload as T;
+  } catch (error) {
+    if (error instanceof Error && (error.name === 'AbortError' || error.message === 'Network request failed')) {
+      throw new Error('서버에 연결하지 못했습니다. 네트워크 상태와 웹 앱 주소를 확인하세요.');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function restCall<T>(connection: Connection, path: string, body?: unknown): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), body ? 60_000 : 25_000);
   try {
@@ -114,15 +151,20 @@ async function request<T>(connection: Connection, path: string, body?: unknown):
 }
 
 export async function verifyConnection(connection: Connection): Promise<{ mode: string }> {
-  const result = await request<{ mode: string }>(connection, '/verify');
-  if (!['cloud-relay', 'local-direct', 'virtual-demo'].includes(result.mode)) {
+  const result = isAppsScriptUrl(connection.url)
+    ? await appsScriptCall<{ mode: string }>(connection, 'verify')
+    : await restCall<{ mode: string }>(connection, '/verify');
+  if (!['google-apps-script', 'cloud-relay', 'local-direct', 'virtual-demo'].includes(result.mode)) {
     throw new Error('올바른 재고관리 연동 서버가 아닙니다.');
   }
   return result;
 }
 
 export async function findItem(connection: Connection, number: string): Promise<LookupResult> {
-  return request<LookupResult>(connection, '/item?number=' + encodeURIComponent(number));
+  if (isAppsScriptUrl(connection.url)) {
+    return appsScriptCall<LookupResult>(connection, 'item', { number });
+  }
+  return restCall<LookupResult>(connection, '/item?number=' + encodeURIComponent(number));
 }
 
 export function makeTransport(connection: Connection): Transport {
@@ -132,12 +174,22 @@ export function makeTransport(connection: Connection): Transport {
     }
     return value;
   }
+  if (isAppsScriptUrl(connection.url)) {
+    return {
+      async submit(change: StoredChange) {
+        return receipt(await appsScriptCall<Receipt>(connection, 'submit', { change }));
+      },
+      async check(id: string) {
+        return receipt(await appsScriptCall<Receipt>(connection, 'check', { id }));
+      },
+    };
+  }
   return {
     async submit(change: StoredChange) {
-      return receipt(await request<Receipt>(connection, '/changes', change));
+      return receipt(await restCall<Receipt>(connection, '/changes', change));
     },
     async check(id: string) {
-      return receipt(await request<Receipt>(connection, '/changes/' + encodeURIComponent(id)));
+      return receipt(await restCall<Receipt>(connection, '/changes/' + encodeURIComponent(id)));
     },
   };
 }

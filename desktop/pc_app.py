@@ -43,7 +43,7 @@ def default_config():
         'pc_token': '',
         'app_code': str(secrets.randbelow(90_000_000) + 10_000_000),
         'local_port': 8765,
-        'poll_seconds': 5,
+        'poll_seconds': 60,
     }
 
 
@@ -107,8 +107,10 @@ class InventoryPCDashboard(tk.Tk):
 
     def _mode_label(self):
         if self.cfg.get('mode') == 'relay':
-            url = self.cfg.get('relay_url') or '(중계 주소 미설정)'
-            return f'원격 HTTPS 중계 (LTE/5G)\n{url}'
+            url = self.cfg.get('relay_url') or '(주소 미설정)'
+            sec = int(self.cfg.get('poll_seconds', 60))
+            kind = '구글 Apps Script' if relay_client.is_apps_script(url) else '원격 HTTPS 중계'
+            return f'{kind} ({sec}초 주기)\n{url}'
         return f"로컬 테스트 서버 (포트 {self.cfg.get('local_port', 8765)})\n연결 코드: {self.cfg.get('app_code')}"
 
     def _label(self, parent, text='', **kw):
@@ -525,7 +527,7 @@ class InventoryPCDashboard(tk.Tk):
     def open_settings(self):
         win = tk.Toplevel(self)
         win.title('연결 및 엑셀 파일 설정')
-        win.geometry('580x440')
+        win.geometry('600x500')
         win.configure(bg=WHITE)
         win.grab_set()
 
@@ -535,12 +537,13 @@ class InventoryPCDashboard(tk.Tk):
         url_var = tk.StringVar(value=self.cfg.get('relay_url', ''))
         token_var = tk.StringVar(value=self.cfg.get('pc_token', ''))
         code_var = tk.StringVar(value=self.cfg.get('app_code', ''))
+        poll_var = tk.StringVar(value=str(self.cfg.get('poll_seconds', 60)))
 
         pad = {'padx': 18, 'pady': 6}
         self._label(win, '연결 모드', bg=WHITE, fg=TEXT, font=('맑은 고딕', 10, 'bold')).pack(anchor='w', padx=18, pady=(14, 4))
         row_m = tk.Frame(win, bg=WHITE)
         row_m.pack(fill='x', padx=18)
-        tk.Radiobutton(row_m, text='원격 HTTPS 중계 (회사 LAN PC ↔ 휴대폰 LTE/5G)', variable=mode_var, value='relay', bg=WHITE).pack(anchor='w')
+        tk.Radiobutton(row_m, text='구글 Apps Script / 원격 HTTPS 중계 (회사 LAN PC ↔ 휴대폰 LTE/5G)', variable=mode_var, value='relay', bg=WHITE).pack(anchor='w')
         tk.Radiobutton(row_m, text='로컬 테스트 서버 (같은 네트워크 / 로컬 검증용)', variable=mode_var, value='local', bg=WHITE).pack(anchor='w')
 
         def file_row(title, var):
@@ -557,24 +560,32 @@ class InventoryPCDashboard(tk.Tk):
         file_row('대상 재고관리대장 엑셀 (.xlsx)', wb_var)
         file_row('최신화 내역 저장 엑셀 (재고정리내역.xlsx)', hist_var)
 
-        self._label(win, '원격 HTTPS 중계 서버 주소 (예: https://ptr-inventory.workers.dev)', bg=WHITE, fg=TEXT, font=('맑은 고딕', 10, 'bold')).pack(anchor='w', padx=18, pady=(10, 2))
+        self._label(win, '구글 Apps Script 웹 앱 URL (https://script.google.com/macros/s/.../exec)', bg=WHITE, fg=TEXT, font=('맑은 고딕', 10, 'bold')).pack(anchor='w', padx=18, pady=(10, 2))
         tk.Entry(win, textvariable=url_var, font=('맑은 고딕', 9)).pack(fill='x', **pad)
 
-        self._label(win, 'PC 인증 키 (원격 중계용) / 로컬 8자리 앱 코드', bg=WHITE, fg=TEXT, font=('맑은 고딕', 10, 'bold')).pack(anchor='w', padx=18, pady=(6, 2))
+        self._label(win, 'PC 인증 키 (PC_TOKEN)  /  로컬 8자리 코드  /  자동 확인 주기(초)', bg=WHITE, fg=TEXT, font=('맑은 고딕', 10, 'bold')).pack(anchor='w', padx=18, pady=(6, 2))
         f_tok = tk.Frame(win, bg=WHITE)
         f_tok.pack(fill='x', padx=18)
         tk.Entry(f_tok, textvariable=token_var, show='*', font=('맑은 고딕', 9)).pack(side='left', fill='x', expand=True, padx=(0, 6))
-        tk.Entry(f_tok, textvariable=code_var, width=14, font=('맑은 고딕', 9)).pack(side='right')
+        tk.Entry(f_tok, textvariable=code_var, width=12, font=('맑은 고딕', 9)).pack(side='left', padx=(0, 6))
+        tk.Entry(f_tok, textvariable=poll_var, width=8, font=('맑은 고딕', 9)).pack(side='right')
+        self._label(win, '※ 자동 확인 주기 추천: 60초(1분) 또는 300초(5분) — 구글 무료 한도 24시간 여유 운영', bg=WHITE, fg=MUTED, font=('맑은 고딕', 8.5)).pack(anchor='w', padx=18, pady=(2, 0))
 
         def on_save():
             if self.running:
                 self._stop_all()
+            try:
+                poll_sec = max(10, int(poll_var.get().strip()))
+            except ValueError:
+                messagebox.showerror('입력 오류', '자동 확인 주기는 10 이상의 숫자로 입력하세요 (예: 60 또는 300).', parent=win)
+                return
             self.cfg['mode'] = mode_var.get()
             self.cfg['workbook_path'] = wb_var.get().strip()
             self.cfg['history_path'] = hist_var.get().strip()
             self.cfg['db_path'] = str(Path(self.cfg['workbook_path']).parent / '처리기록.sqlite3')
             self.cfg['relay_url'] = url_var.get().strip().rstrip('/')
             self.cfg['pc_token'] = token_var.get().strip()
+            self.cfg['poll_seconds'] = poll_sec
             if code_var.get().strip():
                 self.cfg['app_code'] = code_var.get().strip()
             save_config(self.cfg)
