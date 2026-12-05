@@ -1,0 +1,31 @@
+# Dependencies & build caches
+node_modules/
+.expo/
+dist/
+web-build/
+android/
+ios/
+__pycache__/
+*.pyc
+*.pyo
+
+# NEVER commit company Excel data, local DBs, backups, or runtime secrets!
+demo/
+*.xlsx
+*.xls
+*.sqlite3
+*.db
+*.lock
+desktop/pc_config.json
+desktop/백업/
+relay/.wrangler/
+relay/node_modules/
+.env
+.env.*
+*.keystore
+*.jks
+*.p8
+*.p12
+*.mobileprovision
+.DS_Store
+Thumbs.db

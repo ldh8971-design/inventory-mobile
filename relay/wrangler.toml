@@ -1,0 +1,16 @@
+name = "inventory-https-relay"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+# 1) Create D1 DB once: npx wrangler d1 create inventory-relay-db
+# 2) Paste the generated database_id below.
+# 3) Initialize tables: npm run db:init
+# 4) Set secrets:
+#      npx wrangler secret put APP_TOKEN
+#      npx wrangler secret put PC_TOKEN
+# 5) Deploy: npm run deploy
+
+[[d1_databases]]
+binding = "DB"
+database_name = "inventory-relay-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"

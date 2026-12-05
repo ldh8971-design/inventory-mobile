@@ -1,0 +1,55 @@
+{
+  "expo": {
+    "name": "재고 관리",
+    "slug": "inventory-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "재고 QR코드를 읽기 위해 카메라를 사용합니다.",
+          "recordAudioAndroid": false
+        }
+      ],
+      "expo-sqlite",
+      "expo-secure-store"
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.inventory.mobileapp",
+      "infoPlist": {
+        "NSCameraUsageDescription": "재고 QR코드를 스캔해 품목을 검색하기 위해 카메라 권한이 필요합니다."
+      }
+    },
+    "android": {
+      "package": "com.inventory.mobileapp",
+      "permissions": [
+        "android.permission.CAMERA"
+      ],
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": "./assets/favicon.png",
+      "name": "재고 관리",
+      "shortName": "재고관리",
+      "themeColor": "#087c78",
+      "backgroundColor": "#f3f7f8",
+      "display": "standalone",
+      "lang": "ko"
+    },
+    "experiments": {
+      "baseUrl": "/inventory-mobile"
+    }
+  }
+}
