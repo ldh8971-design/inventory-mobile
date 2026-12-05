@@ -697,7 +697,6 @@ export default function App() {
                   onChangeText={value => {
                     lookupSequence.current++;
                     setLookupResult(null);
-                    if (!value.trim()) setNewItemConfirmed(false);
                     setForm(old => ({ ...old, number: value }));
                   }}
                 />
@@ -727,7 +726,12 @@ export default function App() {
 
                 {isNewItemMode && (
                   <View style={styles.newCard}>
-                    <Text style={styles.newTitle}>신규 재고 등록 모드</Text>
+                    <View style={styles.newHeaderRow}>
+                      <Text style={styles.newTitle}>신규 재고 등록 모드</Text>
+                      <Pressable onPress={() => setNewItemConfirmed(false)}>
+                        <Text style={styles.newCancel}>취소</Text>
+                      </Pressable>
+                    </View>
                     <Text style={styles.newBody}>
                       재고번호 13자리와 정확한 품명, 수량, 완제품 위치를 모두 입력한 뒤 저장하세요.
                     </Text>
@@ -931,7 +935,9 @@ const styles = StyleSheet.create({
   conflictBody: { color: '#b91c1c', fontWeight: '700', fontSize: 13.5, lineHeight: 20 },
   conflictSub: { color: '#7f1d1d', fontSize: 12, marginTop: 6, lineHeight: 18 },
   newCard: { backgroundColor: '#fffbeb', borderLeftColor: '#d97706', borderLeftWidth: 4, padding: 13, borderRadius: 10, marginTop: 12 },
-  newTitle: { color: '#92400e', fontWeight: '800', fontSize: 14, marginBottom: 4 },
+  newHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
+  newTitle: { color: '#92400e', fontWeight: '800', fontSize: 14 },
+  newCancel: { color: '#b45309', fontWeight: '700', fontSize: 12.5, textDecorationLine: 'underline' },
   newBody: { color: '#78350f', fontSize: 12.5, lineHeight: 19 },
   field: { marginTop: 17 },
   input: { backgroundColor: '#f9fbfb', borderColor: '#d6e2e3', borderWidth: 1, borderRadius: 10, paddingHorizontal: 13, paddingVertical: 11, fontSize: 15, color: '#18363c', minHeight: 48 },
