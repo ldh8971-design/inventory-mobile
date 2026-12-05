@@ -121,7 +121,9 @@ def make_handler(config):
                                     'name': engine.text(item.get('name')),
                                     'quantity': engine.json_value(item.get('quantity')),
                                     'location': engine.text(item.get('location')),
+                                    'semi_location': engine.text(item.get('semi_location')),
                                     'note': engine.text(item.get('note')),
+                                    'date': engine.format_excel_date(item.get('date')),
                                 },
                             })
                         elif result['status'] in ('conflict', 'ambiguous'):

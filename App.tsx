@@ -407,13 +407,29 @@ export default function App() {
 
               {lookupResult?.status === 'found' && (
                 <View style={styles.itemCard}>
-                  <Text style={styles.itemBadge}>기존 등록 품목</Text>
+                  <View style={styles.itemHeaderRow}>
+                    <Text style={styles.itemBadge}>현재 재고 조회 결과</Text>
+                    <Text style={styles.itemDate}>확인날짜: {lookupResult.item.date || '미기재'}</Text>
+                  </View>
                   <Text style={styles.itemName}>{lookupResult.item.name}</Text>
-                  <Text style={styles.itemInfo}>
-                    Full 번호: {lookupResult.item.number}
-                    {'\n'}현재 수량: {lookupResult.item.quantity ?? '미기재'} · 위치: {lookupResult.item.location || '미기재'}
-                    {lookupResult.item.note ? `\n비고: ${lookupResult.item.note}` : ''}
-                  </Text>
+                  <Text style={styles.itemNumber}>Full 번호: {lookupResult.item.number}</Text>
+                  <View style={styles.statGrid}>
+                    <View style={styles.statBox}>
+                      <Text style={styles.statLabel}>현재 수량</Text>
+                      <Text style={styles.statValQty}>{lookupResult.item.quantity ?? '미기재'}</Text>
+                    </View>
+                    <View style={styles.statBox}>
+                      <Text style={styles.statLabel}>완제품 위치</Text>
+                      <Text style={styles.statVal}>{lookupResult.item.location || '미기재'}</Text>
+                    </View>
+                    <View style={styles.statBox}>
+                      <Text style={styles.statLabel}>반제품 위치</Text>
+                      <Text style={styles.statVal}>{lookupResult.item.semi_location || '미기재'}</Text>
+                    </View>
+                  </View>
+                  {!!lookupResult.item.note && (
+                    <Text style={styles.itemNote}>비고: {lookupResult.item.note}</Text>
+                  )}
                 </View>
               )}
 
@@ -625,9 +641,18 @@ const styles = StyleSheet.create({
   qrButton: { borderColor: '#b8d9d5', borderWidth: 1, borderRadius: 9, paddingHorizontal: 12, paddingVertical: 7, alignSelf: 'flex-start' },
   qrText: { color: '#087c78', fontWeight: '800', fontSize: 13 },
   actions: { flexDirection: 'row', gap: 8 },
-  itemCard: { backgroundColor: '#edf8f5', borderLeftColor: '#0b8580', borderLeftWidth: 4, padding: 13, borderRadius: 10, marginTop: 12 },
-  itemBadge: { color: '#0b7a74', fontSize: 11, fontWeight: '800', marginBottom: 3 },
-  itemName: { color: '#154942', fontWeight: '800', fontSize: 16 },
+  itemCard: { backgroundColor: '#edf8f5', borderLeftColor: '#0b8580', borderLeftWidth: 4, padding: 14, borderRadius: 12, marginTop: 12 },
+  itemHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
+  itemBadge: { color: '#0b7a74', fontSize: 11.5, fontWeight: '800' },
+  itemDate: { color: '#456b67', fontSize: 11.5, fontWeight: '700' },
+  itemName: { color: '#154942', fontWeight: '800', fontSize: 16.5 },
+  itemNumber: { color: '#39615c', fontSize: 12, marginTop: 2, fontWeight: '600' },
+  statGrid: { flexDirection: 'row', gap: 8, marginTop: 10 },
+  statBox: { flex: 1, backgroundColor: '#ffffff', borderRadius: 9, paddingVertical: 8, paddingHorizontal: 8, borderColor: '#cfe4df', borderWidth: 1 },
+  statLabel: { color: '#5c7c78', fontSize: 10.5, fontWeight: '700' },
+  statValQty: { color: '#087c78', fontSize: 16, fontWeight: '800', marginTop: 3 },
+  statVal: { color: '#153a40', fontSize: 12.5, fontWeight: '800', marginTop: 4 },
+  itemNote: { color: '#39615c', marginTop: 9, fontSize: 12, lineHeight: 17 },
   itemInfo: { color: '#39615c', marginTop: 5, fontSize: 12.5, lineHeight: 19 },
   conflictCard: { backgroundColor: '#fef2f2', borderLeftColor: '#b91c1c', borderLeftWidth: 4, padding: 13, borderRadius: 10, marginTop: 12 },
   conflictTitle: { color: '#991b1b', fontWeight: '800', fontSize: 14, marginBottom: 4 },

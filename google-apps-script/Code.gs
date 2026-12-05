@@ -25,7 +25,7 @@ const REQ_HEADERS = [
 
 const CAT_HEADERS = [
   '엑셀행', 'Full재고번호', '정규화번호', '끝9자리',
-  '품명', '수량', '완제품위치', '비고'
+  '품명', '수량', '완제품위치', '반제품위치', '비고', '확인날짜'
 ];
 
 /**
@@ -211,7 +211,9 @@ function handleItemLookup_(ss, rawNumber) {
           name: String(r[4] || '').trim(),
           quantity: r[5] === '' ? null : r[5],
           location: String(r[6] || '').trim(),
-          note: String(r[7] || '').trim(),
+          semi_location: String(r[7] || '').trim(),
+          note: String(r[8] || '').trim(),
+          date: String(r[9] || '').trim(),
         });
       }
     }
@@ -223,7 +225,15 @@ function handleItemLookup_(ss, rawNumber) {
       const it = exact[0];
       return {
         status: 'found',
-        item: { number: it.number, name: it.name, quantity: it.quantity, location: it.location, note: it.note },
+        item: {
+          number: it.number,
+          name: it.name,
+          quantity: it.quantity,
+          location: it.location,
+          semi_location: it.semi_location,
+          note: it.note,
+          date: it.date,
+        },
       };
     }
     if (exact.length > 1) {
@@ -338,7 +348,9 @@ function handlePcSnapshot_(ss, items) {
       "'" + String(it.name || ''),
       it.quantity === null || it.quantity === undefined ? '' : it.quantity,
       "'" + String(it.location || ''),
+      "'" + String(it.semi_location || ''),
       "'" + String(it.note || ''),
+      "'" + String(it.date || ''),
     ]);
   }
   sh.getRange(1, 1, out.length, CAT_HEADERS.length).setValues(out);

@@ -10,7 +10,9 @@ export type InventoryItem = {
   name: string;
   quantity: string | number | null;
   location: string | null;
+  semi_location?: string | null;
   note?: string | null;
+  date?: string | null;
 };
 
 export type CandidateItem = {

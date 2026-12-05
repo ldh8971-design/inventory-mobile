@@ -619,7 +619,7 @@ def format_receipt(status, data):
 
 
 def build_catalog_snapshot(workbook_path):
-    """Build lightweight JSON snapshot of all inventory rows for cloud relay search (LTE/5G)."""
+    """Build lightweight JSON snapshot of all inventory rows for cloud relay / Apps Script search."""
     rows = read_workbook_rows(workbook_path)
     return [
         {
@@ -630,7 +630,9 @@ def build_catalog_snapshot(workbook_path):
             'name': text(r.get('name')),
             'quantity': json_value(r.get('quantity')),
             'location': text(r.get('location')),
+            'semi_location': text(r.get('semi_location')),
             'note': text(r.get('note')),
+            'date': format_excel_date(r.get('date')),
         }
         for r in rows
     ]
