@@ -166,6 +166,9 @@ function doPost(e) {
     lock.waitLock(15000);
     const ss = SpreadsheetApp.getActiveSpreadsheet();
 
+    if (action === 'search') {
+      return jsonOut_(handleItemSearch_(ss, body.query));
+    }
     if (action === 'item') {
       return jsonOut_(handleItemLookup_(ss, body.number));
     }
@@ -191,6 +194,45 @@ function doPost(e) {
   } finally {
     try { lock.releaseLock(); } catch (_) {}
   }
+}
+
+function handleItemSearch_(ss, rawQuery) {
+  const raw = String(rawQuery || '').trim().toUpperCase();
+  if (!raw) throw new Error('검색할 재고번호를 입력하세요.');
+  let qRaw = raw;
+  let qCompact = raw.replace(/[^A-Z0-9]/g, '');
+  const label = raw.match(/^([A-Z0-9]{13})\d{7}[A-Z]{2}/);
+  if (label) {
+    qCompact = label[1];
+    qRaw = qCompact.slice(0, 4) + '-' + qCompact.slice(4);
+  }
+  if (qCompact.length < 4) {
+    throw new Error('재고번호는 4자리 이상 입력하세요.');
+  }
+
+  const sh = ensureSheet_(ss, SHEET_CATALOG, CAT_HEADERS);
+  const lastRow = sh.getLastRow();
+  const items = [];
+  if (lastRow >= 2) {
+    const values = sh.getRange(2, 1, lastRow - 1, CAT_HEADERS.length).getValues();
+    for (let i = 0; i < values.length; i++) {
+      const r = values[i];
+      const num = String(r[1] || '').trim();
+      const comp = String(r[2] || '').trim().toUpperCase() || num.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (comp.indexOf(qCompact) !== -1 || num.toUpperCase().indexOf(qRaw) !== -1) {
+        items.push({
+          number: num,
+          name: String(r[4] || '').trim(),
+          quantity: r[5] === '' ? null : r[5],
+          location: String(r[6] || '').trim(),
+          semi_location: String(r[7] || '').trim(),
+          note: String(r[8] || '').trim(),
+          date: String(r[9] || '').trim(),
+        });
+      }
+    }
+  }
+  return { status: 'ok', query: qRaw, count: items.length, items: items };
 }
 
 function handleItemLookup_(ss, rawNumber) {
@@ -261,7 +303,15 @@ function handleItemLookup_(ss, rawNumber) {
     const it = suffixMatches[0];
     return {
       status: 'found',
-      item: { number: it.number, name: it.name, quantity: it.quantity, location: it.location, note: it.note },
+      item: {
+        number: it.number,
+        name: it.name,
+        quantity: it.quantity,
+        location: it.location,
+        semi_location: it.semi_location,
+        note: it.note,
+        date: it.date,
+      },
     };
   }
   if (suffixMatches.length > 1) {

@@ -57,7 +57,7 @@ class InventoryEngineTest(unittest.TestCase):
         wb.close()
         return val
 
-    def req(self, number='2540-37A124086', name='', quantity='+2', location='', note=''):
+    def req(self, number='2540-37A124086', name='', quantity='12', location='', note=''):
         return {
             'id': str(uuid.uuid4()),
             'number': number,
@@ -68,10 +68,17 @@ class InventoryEngineTest(unittest.TestCase):
         }
 
     def test_update_applied_once_on_duplicate_delivery(self):
-        r = self.req(quantity='+2', location='B2-2', note='검수완료')
+        r = self.req(quantity='12', location='B2-2', note='검수완료')
         st1, _ = engine.process_mobile_request(self.db, self.source, self.backup_dir, self.history_path, r, excel_writer=self.fake_writer)
         st2, _ = engine.process_mobile_request(self.db, self.source, self.backup_dir, self.history_path, r, excel_writer=self.fake_writer)
         self.assertEqual((st1, st2, self.read_qty(3), self.calls), ('done', 'done', 12, 1))
+
+        # Signed +2 / -2 must be rejected
+        st_sign, _ = engine.process_mobile_request(
+            self.db, self.source, self.backup_dir, self.history_path,
+            self.req(quantity='+2'), excel_writer=self.fake_writer,
+        )
+        self.assertEqual(st_sign, 'failed')
 
         # Verify standalone history Excel columns & contents
         hwb = load_workbook(self.history_path, read_only=True)
@@ -99,7 +106,7 @@ class InventoryEngineTest(unittest.TestCase):
         self.assertEqual((self.read_qty(3), self.calls), (10, 0))
 
         # Also verify QR label with different prefix triggers identical conflict!
-        r_qr = self.req(number='999937A1240860000001EA82', quantity='+1')
+        r_qr = self.req(number='999937A1240860000001EA82', quantity='11')
         st_qr, dt_qr = engine.process_mobile_request(
             self.db, self.source, self.backup_dir, self.history_path, r_qr, excel_writer=self.fake_writer,
         )
@@ -122,7 +129,7 @@ class InventoryEngineTest(unittest.TestCase):
             excel_writer=self.fake_writer,
         )
         self.assertEqual(st, 'failed')
-        self.assertIn('Full', dt['error'])
+        self.assertIn('13자리', dt['error'])
 
         # 2) Full number but missing location -> rejected
         st, dt = engine.process_mobile_request(
@@ -160,7 +167,7 @@ class InventoryEngineTest(unittest.TestCase):
         self.assertEqual(ok_rows[-1][10], 'C1-2')
 
     def test_crash_after_save_recovers_without_double_apply(self):
-        r = self.req(quantity='+3')
+        r = self.req(quantity='13')
 
         def crash_after_save(wb_path, backup_dir, data):
             self.fake_writer(wb_path, backup_dir, data)
@@ -209,7 +216,12 @@ class InventoryEngineTest(unittest.TestCase):
             with urlopen(req, timeout=20) as resp:
                 return json.loads(resp.read().decode('utf-8'))
 
-        # 2) App searches existing item by last 9 digits
+        # 2) App searches with 4+ chars (returns multiple matches) and by last 9 digits
+        multi = app_req('/search?query=3020')
+        self.assertEqual(multi['status'], 'ok')
+        self.assertGreater(multi['count'], 1)
+        self.assertEqual(len(multi['items']), multi['count'])
+
         found = app_req('/item?number=013945196')
         self.assertEqual(found['status'], 'found')
         self.assertEqual(found['item']['number'], '1005-013945196')
@@ -220,8 +232,8 @@ class InventoryEngineTest(unittest.TestCase):
         self.assertEqual(conf['status'], 'conflict')
         self.assertEqual(conf['message'], engine.CONFLICT_MESSAGE)
 
-        # 4) App submits 3 requests via Relay: existing update (+1), conflict, and 초도품 create
-        r_upd = {'id': str(uuid.uuid4()), 'number': '1005-013945196', 'name': '', 'quantity': '+1', 'location': '', 'note': 'E2E테스트'}
+        # 4) App submits 3 requests via Relay: existing update (numeric only), conflict, and 초도품 create
+        r_upd = {'id': str(uuid.uuid4()), 'number': '1005-013945196', 'name': '', 'quantity': str(orig_qty + 1), 'location': '', 'note': 'E2E테스트'}
         r_conf = {'id': str(uuid.uuid4()), 'number': '9999-013945196', 'name': '충돌', 'quantity': '5', 'location': 'Z1', 'note': ''}
         r_new = {'id': str(uuid.uuid4()), 'number': '7777-123456789', 'name': '초도품 테스트밸브', 'quantity': '25', 'location': 'D1-2-3', 'note': '초도입고'}
         for r in (r_upd, r_conf, r_new):

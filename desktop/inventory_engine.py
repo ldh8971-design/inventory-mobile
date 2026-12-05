@@ -61,8 +61,50 @@ def format_full_number(raw_or_compact):
     return cleaned
 
 
+def parse_search_query(value):
+    """Parse search query requiring at least 4 alphanumeric characters (or QR label)."""
+    raw = text(value).upper()
+    if not raw:
+        raise InventoryError('검색할 재고번호를 입력하세요.')
+    label = re.match(r'^([A-Z0-9]{13})\d{7}[A-Z]{2}', raw)
+    if label:
+        code13 = label.group(1)
+        return {'raw': f'{code13[:4]}-{code13[4:]}', 'compact': code13}
+    compact = compact_number(raw)
+    if len(compact) < 4:
+        raise InventoryError('재고번호는 4자리 이상 입력하세요.')
+    return {'raw': raw, 'compact': compact}
+
+
+def search_inventory(rows, raw_query):
+    """Search all matching rows where query (4+ chars) appears in the inventory number."""
+    parsed = parse_search_query(raw_query)
+    q_comp = parsed['compact']
+    q_raw = parsed['raw']
+    matches = []
+    for r in rows:
+        r_comp = r.get('compact') or compact_number(r.get('number'))
+        r_num = text(r.get('number')).upper()
+        if q_comp in r_comp or q_raw in r_num:
+            matches.append({
+                'number': r['number'],
+                'name': text(r.get('name')),
+                'quantity': json_value(r.get('quantity')),
+                'location': text(r.get('location')),
+                'semi_location': text(r.get('semi_location')),
+                'note': text(r.get('note')),
+                'date': format_excel_date(r.get('date')),
+            })
+    return {
+        'status': 'ok',
+        'query': parsed['raw'],
+        'count': len(matches),
+        'items': matches,
+    }
+
+
 def parse_inventory_number(value):
-    """Parse manual input or QR label into structured full/suffix representation."""
+    """Parse manual input or QR label into structured full/suffix representation (edit requires 9+ chars)."""
     raw = text(value).upper()
     if not raw:
         raise InventoryError('재고번호를 입력하세요.')
@@ -77,10 +119,10 @@ def parse_inventory_number(value):
             'is_full': True,
         }
     if not re.fullmatch(r'(?:[A-Z0-9]{9}|[A-Z0-9]{13}|[A-Z0-9]+(?:-[A-Z0-9]+)+)', raw):
-        raise InventoryError('재고번호 끝 9자리 또는 하이픈이 포함된 전체(Full) 재고번호를 입력하세요.')
+        raise InventoryError('재고 수정 시 재고번호 13자리 또는 마지막 9자리를 모두 입력하세요.')
     compact = raw.replace('-', '')
     if len(compact) < 9:
-        raise InventoryError('재고번호가 너무 짧습니다. 최소 9자리 이상 입력하세요.')
+        raise InventoryError('재고 수정 시 재고번호 마지막 9자리를 모두 입력하세요.')
     is_full = len(compact) > 9
     return {
         'display': format_full_number(raw) if is_full else compact,
@@ -204,15 +246,15 @@ def quantity_change(old_value, entry, is_new=False):
     entry = text(entry)
     if is_new:
         if not entry:
-            raise InventoryError('초도품 등록 시 수량을 반드시 입력하세요.')
-        if entry.startswith(('+', '-')) or not re.fullmatch(r'\d+(?:\.\d+)?', entry):
-            raise InventoryError('초도품 등록 시 수량은 +,- 부호 없는 숫자로 입력하세요 (예: 10).')
+            raise InventoryError('신규 등록 시 수량을 반드시 입력하세요.')
+        if not re.fullmatch(r'\d+(?:\.\d+)?', entry):
+            raise InventoryError('수량은 +, - 없이 숫자만 입력하세요 (예: 10).')
         amount = Decimal(entry)
         return amount, amount
     if not entry:
         return old_value, None
-    if not re.fullmatch(r'[+-]?\d+(?:\.\d+)?', entry):
-        raise InventoryError('수량은 숫자 또는 +2, -5 형태로 입력하세요.')
+    if not re.fullmatch(r'\d+(?:\.\d+)?', entry):
+        raise InventoryError('수량은 +, - 없이 숫자만 입력하세요 (예: 10).')
     try:
         current = Decimal(str(old_value)) if old_value is not None and old_value != '' else Decimal(0)
         amount = Decimal(entry)
@@ -220,8 +262,7 @@ def quantity_change(old_value, entry, is_new=False):
         raise InventoryError('기존 수량이 숫자가 아니므로 자동 변경할 수 없습니다.') from exc
     if not current.is_finite():
         raise InventoryError('기존 수량이 유효한 숫자가 아닙니다.')
-    result = current + amount if entry.startswith(('+', '-')) else amount
-    return result, result - current
+    return amount, amount - current
 
 
 def plan_update(row, answers):
@@ -238,21 +279,21 @@ def plan_update(row, answers):
 
 
 def plan_new_item(parsed, answers, next_row):
-    if not parsed['is_full']:
-        raise InventoryError('초도품은 전체(Full) 재고번호를 입력해야 등록할 수 있습니다.')
+    if not parsed['is_full'] or len(parsed['compact']) != 13:
+        raise InventoryError('재고번호 13자리와 품명을 정확히 입력해주세요.')
     name = text(answers.get('name'))
     location = text(answers.get('location'))
     qty_raw = text(answers.get('quantity'))
     note = text(answers.get('note'))
-    missing = []
     if not name:
-        missing.append('품명')
+        raise InventoryError('재고번호 13자리와 품명을 정확히 입력해주세요.')
+    missing = []
     if not location:
         missing.append('위치')
     if not qty_raw:
         missing.append('수량')
     if missing:
-        raise InventoryError(f"초도품 등록에는 Full 재고번호와 정확한 {', '.join(missing)}을(를) 모두 입력해야 합니다.")
+        raise InventoryError(f"신규 등록에는 재고번호 13자리와 품명, {', '.join(missing)}을(를) 모두 입력해야 합니다.")
     qty, delta = quantity_change(0, qty_raw, is_new=True)
     new_row = {
         'row': next_row,

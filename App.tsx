@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   SafeAreaView,
@@ -14,7 +15,11 @@ import {
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import {
   CONFLICT_MESSAGE,
+  formatDisplayNote,
+  formatLocation,
   inventoryNumber,
+  parseInventoryNumber,
+  parseSearchQuery,
   validateChange,
   type InventoryChange,
 } from './src/inventory';
@@ -31,10 +36,13 @@ import {
   loadConnection,
   makeTransport,
   saveConnection,
+  searchItems,
   validateConnection,
   verifyConnection,
   type Connection,
+  type InventoryItem,
   type LookupResult,
+  type SearchResult,
 } from './src/demoTransport';
 import { showAlert, showConfirm } from './src/ui';
 import { WebQrScanner } from './src/WebQrScanner';
@@ -48,9 +56,11 @@ const statusText: Record<string, string> = {
   failed: '확인요망 / 실패',
 };
 
+type ScreenTab = 'search' | 'edit' | 'settings';
+type UnregisteredStep = 'none' | 'confirm' | 'guide';
+
 export default function App() {
-  const [form, setForm] = useState<InventoryChange>(initial);
-  const [screen, setScreen] = useState<'entry' | 'history' | 'settings'>('entry');
+  const [screen, setScreen] = useState<ScreenTab>('search');
   const [records, setRecords] = useState<StoredChange[]>([]);
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
@@ -63,11 +73,22 @@ export default function App() {
   const [connectionMode, setConnectionMode] = useState<string>('');
   const [connected, setConnected] = useState(false);
 
+  // [재고 검색] state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResult, setSearchResult] = useState<SearchResult | null>(null);
+  const [searchBusy, setSearchBusy] = useState(false);
+  const searchSequence = useRef(0);
+
+  // [재고 수정] state
+  const [form, setForm] = useState<InventoryChange>(initial);
   const [lookupResult, setLookupResult] = useState<LookupResult | null>(null);
-  const [searching, setSearching] = useState(false);
+  const [editSearching, setEditSearching] = useState(false);
+  const [newItemConfirmed, setNewItemConfirmed] = useState(false);
+  const [unregisteredStep, setUnregisteredStep] = useState<UnregisteredStep>('none');
   const lookupSequence = useRef(0);
 
-  const [scanning, setScanning] = useState(false);
+  // QR scanner state
+  const [scanningFor, setScanningFor] = useState<'search' | 'edit' | null>(null);
   const scannedOnce = useRef(false);
   const [permission, requestPermission] = useCameraPermissions();
 
@@ -96,7 +117,7 @@ export default function App() {
         );
         await synchronize(syncRepository, makeTransport(connection));
         await refresh();
-        if (announce) showAlert('동기화 완료', '전송 및 PC 엑셀 반영 결과를 처리 내역에서 확인하세요.');
+        if (announce) showAlert('동기화 완료', '전송 및 PC 엑셀 반영 결과를 아래 처리 내역에서 확인하세요.');
       } catch (error) {
         setConnected(false);
         setConnectionState('서버 연결 안 됨 · 기기에 안전 보관 중');
@@ -146,7 +167,7 @@ export default function App() {
             ? '원격 HTTPS 중계 연결됨 (모바일 데이터 사용 가능)'
             : '로컬 테스트 PC 서버 연결됨',
       );
-      setScreen('entry');
+      setScreen('search');
       showAlert('연결 완료', '재고관리 서버에 연결되었습니다.');
       void runSync(connection);
     } catch (error) {
@@ -154,10 +175,44 @@ export default function App() {
     }
   }
 
-  async function lookup(value: string) {
+  // [재고 검색]: 4+ chars partial search returning ALL matching rows
+  async function runSearch(value: string) {
+    const reqSeq = ++searchSequence.current;
+    setSearchResult(null);
+    setSearchBusy(true);
+    try {
+      const parsed = parseSearchQuery(value);
+      setSearchQuery(parsed.query);
+      if (!activeConnection.current) {
+        throw new Error('먼저 [서버 연결] 탭에서 연결을 설정하세요.');
+      }
+      const res = await searchItems(activeConnection.current, parsed.query);
+      if (reqSeq !== searchSequence.current) return;
+      setSearchResult(res);
+    } catch (error) {
+      if (reqSeq === searchSequence.current) {
+        showAlert('재고 검색', error instanceof Error ? error.message : '재고번호를 확인하세요.');
+      }
+    } finally {
+      if (reqSeq === searchSequence.current) setSearchBusy(false);
+    }
+  }
+
+  // Jump from a [재고 검색] result card directly into [재고 수정]
+  function openItemForEdit(item: InventoryItem) {
+    lookupSequence.current++;
+    setNewItemConfirmed(false);
+    setUnregisteredStep('none');
+    setLookupResult({ status: 'found', item });
+    setForm({ number: item.number, name: '', quantity: '', location: '', note: '' });
+    setScreen('edit');
+  }
+
+  // [재고 수정]: strict last-9-digit lookup; triggers 2-step modal when unregistered
+  async function lookupForEdit(value: string) {
     const requestSeq = ++lookupSequence.current;
     setLookupResult(null);
-    setSearching(true);
+    setEditSearching(true);
     try {
       const normalized = inventoryNumber(value);
       setForm(old => ({ ...old, number: normalized }));
@@ -168,24 +223,29 @@ export default function App() {
       if (requestSeq !== lookupSequence.current) return;
       setLookupResult(res);
       if (res.status === 'found') {
-        // Fill exact registered Full inventory number so PC updates unambiguously
+        setNewItemConfirmed(false);
         setForm(old => ({ ...old, number: res.item.number }));
       } else if (res.status === 'conflict') {
+        setNewItemConfirmed(false);
         showAlert('재고번호 확인요망', res.message || CONFLICT_MESSAGE);
+      } else if (res.status === 'new_item') {
+        if (!newItemConfirmed) {
+          setUnregisteredStep('confirm');
+        }
       }
     } catch (error) {
       if (requestSeq === lookupSequence.current) {
-        showAlert('재고 검색', error instanceof Error ? error.message : '재고번호를 확인하세요.');
+        showAlert('재고 조회', error instanceof Error ? error.message : '재고번호를 확인하세요.');
       }
     } finally {
-      if (requestSeq === lookupSequence.current) setSearching(false);
+      if (requestSeq === lookupSequence.current) setEditSearching(false);
     }
   }
 
-  async function scan() {
+  async function openScanner(target: 'search' | 'edit') {
     if (Platform.OS === 'web') {
       scannedOnce.current = false;
-      setScanning(true);
+      setScanningFor(target);
       return;
     }
     const result = permission?.granted ? permission : await requestPermission();
@@ -194,17 +254,24 @@ export default function App() {
       return;
     }
     scannedOnce.current = false;
-    setScanning(true);
+    setScanningFor(target);
   }
 
-  function scanned(data: string) {
-    if (scannedOnce.current) return;
+  function handleScanned(data: string) {
+    if (scannedOnce.current || !scanningFor) return;
     scannedOnce.current = true;
-    setScanning(false);
+    const target = scanningFor;
+    setScanningFor(null);
     try {
       const number = inventoryNumber(data);
-      setForm(old => ({ ...old, number }));
-      void lookup(number);
+      if (target === 'search') {
+        setSearchQuery(number);
+        void runSearch(number);
+      } else {
+        setNewItemConfirmed(false);
+        setForm(old => ({ ...old, number }));
+        void lookupForEdit(number);
+      }
     } catch {
       showAlert('재고번호 확인', 'QR코드에서 재고번호를 읽지 못했습니다. 재고번호를 직접 입력해 주세요.');
     }
@@ -224,16 +291,53 @@ export default function App() {
     saving.current = true;
     setBusy(true);
     try {
-      const mode = lookupResult?.status === 'new_item' ? 'new_item' : 'update';
-      const change = validateChange(form, mode);
+      // Strictly require at least last 9 digits before attempting edit/registration
+      const parsed = parseInventoryNumber(form.number);
+
+      let effectiveResult: LookupResult | null = lookupResult;
+      if (activeConnection.current) {
+        // Verify against current server snapshot when not already resolved (or to guard against conflict)
+        const needsVerify =
+          !effectiveResult ||
+          (newItemConfirmed && effectiveResult.status === 'new_item' && effectiveResult.parsed?.display !== parsed.display);
+        if (needsVerify) {
+          effectiveResult = await findItem(activeConnection.current, parsed.display);
+          setLookupResult(effectiveResult);
+        }
+      }
+
+      if (effectiveResult?.status === 'conflict') {
+        setNewItemConfirmed(false);
+        showAlert('재고번호 확인요망', effectiveResult.message || CONFLICT_MESSAGE);
+        return;
+      }
+      if (effectiveResult?.status === 'ambiguous') {
+        showAlert('재고번호 확인', effectiveResult.message);
+        return;
+      }
+      if (effectiveResult?.status === 'new_item' && !newItemConfirmed) {
+        // Unregistered item attempted -> launch exact 2-step confirmation modal!
+        setUnregisteredStep('confirm');
+        return;
+      }
+
+      const mode: 'update' | 'new_item' =
+        effectiveResult?.status === 'new_item' || newItemConfirmed ? 'new_item' : 'update';
+      const targetForm =
+        mode === 'update' && effectiveResult?.status === 'found'
+          ? { ...form, number: effectiveResult.item.number }
+          : form;
+
+      const change = validateChange(targetForm, mode);
       await saveChange(change);
       setForm(initial);
       setLookupResult(null);
+      setNewItemConfirmed(false);
       lookupSequence.current++;
       await refresh();
       showAlert(
-        mode === 'new_item' ? '초도품 등록 요청 저장됨' : '변경 요청 저장됨',
-        'PC 엑셀 반영 결과는 [처리 내역] 탭에서 확인하세요.',
+        mode === 'new_item' ? '신규 등록 요청 저장됨' : '재고 수정 요청 저장됨',
+        'PC 엑셀 반영 결과는 아래 최근 처리 내역에서 확인하세요.',
       );
       void runSync(activeConnection.current);
     } catch (error) {
@@ -257,14 +361,56 @@ export default function App() {
     });
   }
 
-  const isNewItem = lookupResult?.status === 'new_item';
+  const isNewItemMode = newItemConfirmed && lookupResult?.status !== 'found';
   const isConflict = lookupResult?.status === 'conflict';
+
+  function renderItemCard(item: InventoryItem, key: string, showEditAction = false) {
+    const displayNote = formatDisplayNote(item.note);
+    return (
+      <View style={styles.itemCard} key={key}>
+        <View style={styles.itemHeaderRow}>
+          <Text style={styles.itemBadge}>재고 조회 결과</Text>
+          <Text style={styles.itemDate}>확인날짜: {item.date || '없음'}</Text>
+        </View>
+        <Text style={styles.itemName}>{item.name || '품명 없음'}</Text>
+        <Text style={styles.itemNumber}>재고번호: {item.number}</Text>
+        <View style={styles.statGrid}>
+          <View style={styles.statBox}>
+            <Text style={styles.statLabel}>현재 수량</Text>
+            <Text style={styles.statValQty}>
+              {item.quantity !== null && item.quantity !== undefined && item.quantity !== ''
+                ? String(item.quantity)
+                : '없음'}
+            </Text>
+          </View>
+          <View style={styles.statBox}>
+            <Text style={styles.statLabel}>완제품 위치</Text>
+            <Text style={styles.statVal}>{formatLocation(item.location)}</Text>
+          </View>
+          <View style={styles.statBox}>
+            <Text style={styles.statLabel}>반제품 위치</Text>
+            <Text style={styles.statVal}>{formatLocation(item.semi_location)}</Text>
+          </View>
+        </View>
+        {!!displayNote && <Text style={styles.itemNote}>비고: {displayNote}</Text>}
+        {showEditAction && (
+          <Pressable
+            accessibilityRole="button"
+            style={styles.cardEditBtn}
+            onPress={() => openItemForEdit(item)}
+          >
+            <Text style={styles.cardEditBtnText}>이 품목 수정하기 →</Text>
+          </Pressable>
+        )}
+      </View>
+    );
+  }
 
   function field(
     label: string,
     key: keyof InventoryChange,
     placeholder: string,
-    options?: { multiline?: boolean; required?: boolean },
+    options?: { multiline?: boolean; required?: boolean; numeric?: boolean },
   ) {
     return (
       <View style={styles.field} key={key}>
@@ -277,6 +423,7 @@ export default function App() {
           testID={`field-${key}`}
           autoCapitalize={key === 'number' ? 'characters' : 'none'}
           autoCorrect={false}
+          keyboardType={options?.numeric ? 'numeric' : 'default'}
           style={[styles.input, options?.multiline && styles.multiline]}
           placeholder={placeholder}
           placeholderTextColor="#8b9a9f"
@@ -288,15 +435,15 @@ export default function App() {
     );
   }
 
-  if (scanning) {
+  if (scanningFor) {
     if (Platform.OS === 'web') {
-      return <WebQrScanner onScanned={scanned} onClose={() => setScanning(false)} />;
+      return <WebQrScanner onScanned={handleScanned} onClose={() => setScanningFor(null)} />;
     }
     return (
       <SafeAreaView style={styles.scanner}>
         <View style={styles.scannerHeader}>
           <Text style={styles.scannerTitle}>재고 QR코드 스캔</Text>
-          <Pressable accessibilityRole="button" onPress={() => setScanning(false)}>
+          <Pressable accessibilityRole="button" onPress={() => setScanningFor(null)}>
             <Text style={styles.close}>닫기</Text>
           </Pressable>
         </View>
@@ -304,7 +451,7 @@ export default function App() {
           style={styles.camera}
           facing="back"
           barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-          onBarcodeScanned={({ data }) => scanned(data)}
+          onBarcodeScanned={({ data }) => handleScanned(data)}
         />
         <Text style={styles.scannerHelp}>제품 라벨의 QR코드를 화면 중앙에 맞춰 주세요.</Text>
       </SafeAreaView>
@@ -314,11 +461,85 @@ export default function App() {
   return (
     <SafeAreaView style={styles.safe}>
       <StatusBar barStyle="dark-content" />
+
+      {/* 2-Step Unregistered Inventory Number Modal (works identically on Android, iOS, and Web) */}
+      <Modal
+        visible={unregisteredStep !== 'none'}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (unregisteredStep === 'confirm') {
+            setUnregisteredStep('none');
+            setLookupResult(null);
+            setNewItemConfirmed(false);
+          } else {
+            setUnregisteredStep('none');
+            setNewItemConfirmed(true);
+          }
+        }}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            {unregisteredStep === 'confirm' ? (
+              <>
+                <Text style={styles.modalTitle}>미등록 재고번호 안내</Text>
+                <Text style={styles.modalMessage}>
+                  등록되어 있는 재고번호가 없습니다. 새로 등록하시겠습니까?
+                </Text>
+                <View style={styles.modalBtnRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    testID="modal-no"
+                    style={[styles.modalBtn, styles.modalBtnSecondary]}
+                    onPress={() => {
+                      setUnregisteredStep('none');
+                      setLookupResult(null);
+                      setNewItemConfirmed(false);
+                    }}
+                  >
+                    <Text style={styles.modalBtnSecondaryText}>아니오</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    testID="modal-yes"
+                    style={[styles.modalBtn, styles.modalBtnPrimary]}
+                    onPress={() => {
+                      setUnregisteredStep('guide');
+                    }}
+                  >
+                    <Text style={styles.modalBtnPrimaryText}>예</Text>
+                  </Pressable>
+                </View>
+              </>
+            ) : (
+              <>
+                <Text style={styles.modalTitle}>신규 등록 안내</Text>
+                <Text style={styles.modalMessage}>재고번호 13자리와 품명을 정확히 입력해주세요</Text>
+                <View style={styles.modalBtnRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    testID="modal-guide-yes"
+                    style={[styles.modalBtn, styles.modalBtnPrimary]}
+                    onPress={() => {
+                      setUnregisteredStep('none');
+                      setNewItemConfirmed(true);
+                      setScreen('edit');
+                    }}
+                  >
+                    <Text style={styles.modalBtnPrimaryText}>예</Text>
+                  </Pressable>
+                </View>
+              </>
+            )}
+          </View>
+        </View>
+      </Modal>
+
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.flex}>
         <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
           <View style={styles.header}>
             <View>
-              <Text style={styles.eyebrow}>PTR INVENTORY</Text>
+              <Text style={styles.eyebrow}>SAMHO PRECISION</Text>
               <Text style={styles.title}>재고 관리</Text>
             </View>
             <View style={[styles.badge, connected && styles.badgeOn]}>
@@ -344,19 +565,20 @@ export default function App() {
           </View>
 
           <View style={styles.tabs}>
-            <Pressable style={[styles.tab, screen === 'entry' && styles.tabActive]} onPress={() => setScreen('entry')}>
-              <Text style={[styles.tabText, screen === 'entry' && styles.tabTextActive]}>수정 · 초도품</Text>
+            <Pressable
+              style={[styles.tab, screen === 'search' && styles.tabActive]}
+              onPress={() => setScreen('search')}
+            >
+              <Text style={[styles.tabText, screen === 'search' && styles.tabTextActive]}>재고 검색</Text>
             </Pressable>
             <Pressable
-              style={[styles.tab, screen === 'history' && styles.tabActive]}
+              style={[styles.tab, screen === 'edit' && styles.tabActive]}
               onPress={() => {
-                setScreen('history');
+                setScreen('edit');
                 void refresh();
               }}
             >
-              <Text style={[styles.tabText, screen === 'history' && styles.tabTextActive]}>
-                처리 내역 {records.length}
-              </Text>
+              <Text style={[styles.tabText, screen === 'edit' && styles.tabTextActive]}>재고 수정</Text>
             </Pressable>
             <Pressable
               style={[styles.tab, screen === 'settings' && styles.tabActive]}
@@ -366,204 +588,247 @@ export default function App() {
             </Pressable>
           </View>
 
-          {screen === 'entry' ? (
+          {screen === 'search' ? (
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>{isNewItem ? '초도품 신규 등록' : '재고 검색 및 수정'}</Text>
+              <Text style={styles.cardTitle}>재고 검색</Text>
               <Text style={styles.subtitle}>
-                {isNewItem
-                  ? '미등록 품목입니다. Full 재고번호, 정확한 품명, 위치, 수량을 모두 입력하세요.'
-                  : '재고번호 입력 후 [검색]하거나 [QR 스캔]으로 제품을 찾으세요.'}
+                재고번호 4자리 이상 입력 후 [검색]하거나 [QR 스캔]으로 현재 재고와 위치를 확인하세요.
               </Text>
 
               <View style={styles.numberHeading}>
-                <Text style={styles.label}>
-                  재고번호{isNewItem ? <Text style={styles.req}> *Full 번호 필수</Text> : null}
-                </Text>
+                <Text style={styles.label}>재고번호 (4자리 이상)</Text>
                 <View style={styles.actions}>
-                  <Pressable testID="search-item" onPress={() => void lookup(form.number)} style={styles.qrButton}>
-                    <Text style={styles.qrText}>{searching ? '검색 중…' : '검색'}</Text>
+                  <Pressable
+                    testID="run-search"
+                    onPress={() => void runSearch(searchQuery)}
+                    style={styles.qrButton}
+                  >
+                    <Text style={styles.qrText}>{searchBusy ? '검색 중…' : '검색'}</Text>
                   </Pressable>
-                  <Pressable testID="scan-qr" onPress={() => void scan()} style={styles.qrButton}>
+                  <Pressable
+                    testID="search-scan-qr"
+                    onPress={() => void openScanner('search')}
+                    style={styles.qrButton}
+                  >
                     <Text style={styles.qrText}>▣ QR 스캔</Text>
                   </Pressable>
                 </View>
               </View>
 
               <TextInput
-                accessibilityLabel="재고번호"
-                testID="field-number"
+                accessibilityLabel="검색 재고번호"
+                testID="search-query"
                 autoCapitalize="characters"
                 autoCorrect={false}
                 style={styles.input}
-                placeholder="Full 재고번호(예: 1005-013945196) 또는 끝 9자리"
+                placeholder="재고번호 4자리 이상 입력 (예: 0196 또는 3020-019670372)"
                 placeholderTextColor="#8b9a9f"
-                value={form.number}
-                onChangeText={value => {
-                  lookupSequence.current++;
-                  setLookupResult(null);
-                  setForm(old => ({ ...old, number: value }));
-                }}
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                onSubmitEditing={() => void runSearch(searchQuery)}
+                returnKeyType="search"
               />
 
-              {lookupResult?.status === 'found' && (
-                <View style={styles.itemCard}>
-                  <View style={styles.itemHeaderRow}>
-                    <Text style={styles.itemBadge}>현재 재고 조회 결과</Text>
-                    <Text style={styles.itemDate}>확인날짜: {lookupResult.item.date || '미기재'}</Text>
-                  </View>
-                  <Text style={styles.itemName}>{lookupResult.item.name}</Text>
-                  <Text style={styles.itemNumber}>Full 번호: {lookupResult.item.number}</Text>
-                  <View style={styles.statGrid}>
-                    <View style={styles.statBox}>
-                      <Text style={styles.statLabel}>현재 수량</Text>
-                      <Text style={styles.statValQty}>{lookupResult.item.quantity ?? '미기재'}</Text>
-                    </View>
-                    <View style={styles.statBox}>
-                      <Text style={styles.statLabel}>완제품 위치</Text>
-                      <Text style={styles.statVal}>{lookupResult.item.location || '미기재'}</Text>
-                    </View>
-                    <View style={styles.statBox}>
-                      <Text style={styles.statLabel}>반제품 위치</Text>
-                      <Text style={styles.statVal}>{lookupResult.item.semi_location || '미기재'}</Text>
-                    </View>
-                  </View>
-                  {!!lookupResult.item.note && (
-                    <Text style={styles.itemNote}>비고: {lookupResult.item.note}</Text>
-                  )}
-                </View>
-              )}
-
-              {lookupResult?.status === 'conflict' && (
-                <View style={styles.conflictCard}>
-                  <Text style={styles.conflictTitle}>⚠ 확인요망 (최신화 차단)</Text>
-                  <Text style={styles.conflictBody}>{lookupResult.message || CONFLICT_MESSAGE}</Text>
-                  {!!lookupResult.candidates?.length && (
-                    <Text style={styles.conflictSub}>
-                      기존 등록 번호:{' '}
-                      {lookupResult.candidates.map(c => `${c.number} (${c.name})`).join(', ')}
-                    </Text>
-                  )}
-                </View>
-              )}
-
-              {lookupResult?.status === 'ambiguous' && (
-                <View style={styles.conflictCard}>
-                  <Text style={styles.conflictTitle}>⚠ 중복 번호 확인</Text>
-                  <Text style={styles.conflictBody}>{lookupResult.message}</Text>
-                </View>
-              )}
-
-              {lookupResult?.status === 'new_item' && (
-                <View style={styles.newCard}>
-                  <Text style={styles.newTitle}>신규 초도품 감지</Text>
-                  <Text style={styles.newBody}>
-                    엑셀 재고관리대장에 없는 재고번호입니다. 아래 항목 중 Full 재고번호, 정확한 품명, 위치, 수량을 모두 입력하면 초도품으로 등록됩니다.
+              {searchResult && (
+                <View style={styles.searchResultsWrap}>
+                  <Text style={styles.searchSummary}>
+                    검색 결과 총 {searchResult.count}건
                   </Text>
+                  {searchResult.items.length === 0 ? (
+                    <Text style={styles.empty}>일치하는 재고가 없습니다.</Text>
+                  ) : (
+                    searchResult.items.map((item, idx) =>
+                      renderItemCard(item, `${item.number}-${idx}`, true),
+                    )
+                  )}
                 </View>
               )}
-
-              {field('품명', 'name', isNewItem ? '정확한 품명 입력 (필수)' : '변경할 품명 (유지 시 비워두기)', {
-                required: isNewItem,
-              })}
-
-              {field(
-                '수량',
-                'quantity',
-                isNewItem ? '초기 수량 숫자 입력 (예: 10)' : '예: 5 (설정), +5 (추가), -5 (차감)',
-                { required: isNewItem },
-              )}
-
-              {!isNewItem && (
-                <View style={styles.quickRow}>
-                  {['-5', '-1', '+1', '+5', '+10'].map(v => (
-                    <Pressable
-                      key={v}
-                      style={styles.quickBtn}
-                      onPress={() => setForm(old => ({ ...old, quantity: v }))}
-                    >
-                      <Text style={styles.quickBtnText}>{v}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-              )}
-              <Text style={styles.helper}>
-                {isNewItem
-                  ? '초도품 수량은 +, - 부호 없는 숫자로 입력하세요.'
-                  : '숫자는 직접 설정 · +와 -는 현재 수량에서 추가 또는 차감'}
-              </Text>
-
-              {field('완제품 위치', 'location', isNewItem ? '완제품 위치 입력 (필수)' : '변경할 완제품 위치', {
-                required: isNewItem,
-              })}
-              {field('비고', 'note', '특이사항 / 비고 (선택)', { multiline: true })}
-
-              <Pressable
-                accessibilityRole="button"
-                testID="save-change"
-                disabled={busy || isConflict}
-                style={[styles.primary, (busy || isConflict) && styles.disabled]}
-                onPress={() => void save()}
-              >
-                <Text style={styles.primaryText}>
-                  {busy
-                    ? '저장 중…'
-                    : isConflict
-                      ? '재고번호 충돌 · 등록/수정 불가'
-                      : isNewItem
-                        ? '초도품 신규 등록 요청'
-                        : '변경 요청 저장'}
+            </View>
+          ) : screen === 'edit' ? (
+            <>
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>{isNewItemMode ? '신규 재고 등록' : '재고 수정'}</Text>
+                <Text style={styles.subtitle}>
+                  {isNewItemMode
+                    ? '신규 등록 모드입니다. 재고번호 13자리와 품명, 수량, 완제품 위치를 정확히 입력하세요.'
+                    : '재고번호 마지막 9자리를 반드시 모두 입력하세요. 기입한 항목만 최신화되고 비워둔 항목은 기존 엑셀 데이터가 유지됩니다.'}
                 </Text>
-              </Pressable>
-            </View>
-          ) : screen === 'history' ? (
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>처리 내역</Text>
-              <Text style={styles.subtitle}>
-                PC 프로그램에서 엑셀 반영이 완료되면 ‘엑셀 반영 완료’로 표시됩니다.
-              </Text>
-              <Pressable style={styles.qrButton} onPress={() => void runSync(activeConnection.current, true)}>
-                <Text style={styles.qrText}>지금 동기화 확인</Text>
-              </Pressable>
-              {!records.length ? (
-                <Text style={styles.empty}>저장된 내역이 없습니다.</Text>
-              ) : (
-                records.map(record => {
-                  const isErr = record.status === 'failed';
-                  return (
-                    <View style={styles.record} key={record.id}>
-                      <View style={styles.recordTop}>
-                        <Text style={styles.recordNumber}>{record.number}</Text>
-                        <Text
-                          style={[
-                            styles.recordStatus,
-                            record.status === 'done' && styles.statusDone,
-                            isErr && styles.statusFail,
-                          ]}
-                        >
-                          {statusText[record.status] || '상태 확인 필요'}
+
+                <View style={styles.numberHeading}>
+                  <Text style={styles.label}>
+                    재고번호
+                    {isNewItemMode ? (
+                      <Text style={styles.req}> *13자리 필수</Text>
+                    ) : (
+                      <Text style={styles.req}> *끝 9자리 필수</Text>
+                    )}
+                  </Text>
+                  <View style={styles.actions}>
+                    <Pressable
+                      testID="edit-lookup"
+                      onPress={() => void lookupForEdit(form.number)}
+                      style={styles.qrButton}
+                    >
+                      <Text style={styles.qrText}>{editSearching ? '확인 중…' : '조회'}</Text>
+                    </Pressable>
+                    <Pressable
+                      testID="edit-scan-qr"
+                      onPress={() => void openScanner('edit')}
+                      style={styles.qrButton}
+                    >
+                      <Text style={styles.qrText}>▣ QR 스캔</Text>
+                    </Pressable>
+                  </View>
+                </View>
+
+                <TextInput
+                  accessibilityLabel="재고번호"
+                  testID="field-number"
+                  autoCapitalize="characters"
+                  autoCorrect={false}
+                  style={styles.input}
+                  placeholder={
+                    isNewItemMode
+                      ? '재고번호 13자리 입력 (예: 7777-123456789)'
+                      : '재고번호 끝 9자리 또는 13자리 입력'
+                  }
+                  placeholderTextColor="#8b9a9f"
+                  value={form.number}
+                  onChangeText={value => {
+                    lookupSequence.current++;
+                    setLookupResult(null);
+                    if (!value.trim()) setNewItemConfirmed(false);
+                    setForm(old => ({ ...old, number: value }));
+                  }}
+                />
+
+                {lookupResult?.status === 'found' &&
+                  renderItemCard(lookupResult.item, 'edit-found-item', false)}
+
+                {lookupResult?.status === 'conflict' && (
+                  <View style={styles.conflictCard}>
+                    <Text style={styles.conflictTitle}>⚠ 확인요망 (최신화 차단)</Text>
+                    <Text style={styles.conflictBody}>{lookupResult.message || CONFLICT_MESSAGE}</Text>
+                    {!!lookupResult.candidates?.length && (
+                      <Text style={styles.conflictSub}>
+                        기존 등록 번호:{' '}
+                        {lookupResult.candidates.map(c => `${c.number} (${c.name})`).join(', ')}
+                      </Text>
+                    )}
+                  </View>
+                )}
+
+                {lookupResult?.status === 'ambiguous' && (
+                  <View style={styles.conflictCard}>
+                    <Text style={styles.conflictTitle}>⚠ 중복 번호 확인</Text>
+                    <Text style={styles.conflictBody}>{lookupResult.message}</Text>
+                  </View>
+                )}
+
+                {isNewItemMode && (
+                  <View style={styles.newCard}>
+                    <Text style={styles.newTitle}>신규 재고 등록 모드</Text>
+                    <Text style={styles.newBody}>
+                      재고번호 13자리와 정확한 품명, 수량, 완제품 위치를 모두 입력한 뒤 저장하세요.
+                    </Text>
+                  </View>
+                )}
+
+                {field('품명', 'name', isNewItemMode ? '정확한 품명 입력 (필수)' : '변경할 품명 (유지 시 비워두기)', {
+                  required: isNewItemMode,
+                })}
+
+                {field(
+                  '수량',
+                  'quantity',
+                  isNewItemMode ? '수량 숫자 입력 (필수, 예: 10)' : '변경할 수량 숫자 입력 (유지 시 비워두기)',
+                  { required: isNewItemMode, numeric: true },
+                )}
+                <Text style={styles.helper}>+, - 부호 없이 수량을 숫자로 직접 입력하세요 (예: 50)</Text>
+
+                {field(
+                  '완제품 위치',
+                  'location',
+                  isNewItemMode ? '완제품 위치 입력 (필수)' : '변경할 완제품 위치 (유지 시 비워두기)',
+                  { required: isNewItemMode },
+                )}
+                {field('비고', 'note', '특이사항 / 비고 (선택)', { multiline: true })}
+
+                <Pressable
+                  accessibilityRole="button"
+                  testID="save-change"
+                  disabled={busy || isConflict}
+                  style={[styles.primary, (busy || isConflict) && styles.disabled]}
+                  onPress={() => void save()}
+                >
+                  <Text style={styles.primaryText}>
+                    {busy
+                      ? '저장 중…'
+                      : isConflict
+                        ? '재고번호 충돌 · 등록/수정 불가'
+                        : isNewItemMode
+                          ? '신규 재고 등록 저장'
+                          : '재고 수정 저장'}
+                  </Text>
+                </Pressable>
+              </View>
+
+              <View style={[styles.card, styles.historyCard]}>
+                <View style={styles.historyHeader}>
+                  <View>
+                    <Text style={styles.historyTitle}>최근 처리 내역 ({records.length})</Text>
+                    <Text style={styles.historySub}>PC 엑셀 반영 완료 상태를 확인합니다.</Text>
+                  </View>
+                  <Pressable
+                    style={styles.qrButton}
+                    onPress={() => void runSync(activeConnection.current, true)}
+                  >
+                    <Text style={styles.qrText}>동기화 확인</Text>
+                  </Pressable>
+                </View>
+                {!records.length ? (
+                  <Text style={styles.emptyCompact}>저장된 처리 내역이 없습니다.</Text>
+                ) : (
+                  records.slice(0, 10).map(record => {
+                    const isErr = record.status === 'failed';
+                    return (
+                      <View style={styles.record} key={record.id}>
+                        <View style={styles.recordTop}>
+                          <Text style={styles.recordNumber}>{record.number}</Text>
+                          <Text
+                            style={[
+                              styles.recordStatus,
+                              record.status === 'done' && styles.statusDone,
+                              isErr && styles.statusFail,
+                            ]}
+                          >
+                            {statusText[record.status] || '상태 확인 필요'}
+                          </Text>
+                        </View>
+                        <Text style={styles.recordInfo}>
+                          {[record.name, record.quantity && `수량 ${record.quantity}`, record.location]
+                            .filter(Boolean)
+                            .join('  ·  ') || '비고 변경'}
                         </Text>
+                        {!!record.message && (
+                          <Text style={[styles.recordMsg, isErr && styles.recordMsgErr]}>
+                            {record.message}
+                          </Text>
+                        )}
+                        <Text style={styles.recordDate}>
+                          {new Date(record.createdAt).toLocaleString('ko-KR')}
+                        </Text>
+                        {record.status === 'local' && (
+                          <Pressable accessibilityRole="button" onPress={() => discard(record)}>
+                            <Text style={styles.discard}>전송 전 기록 삭제</Text>
+                          </Pressable>
+                        )}
                       </View>
-                      <Text style={styles.recordInfo}>
-                        {[record.name, record.quantity && `수량 ${record.quantity}`, record.location]
-                          .filter(Boolean)
-                          .join('  ·  ') || '비고 변경'}
-                      </Text>
-                      {!!record.message && (
-                        <Text style={[styles.recordMsg, isErr && styles.recordMsgErr]}>{record.message}</Text>
-                      )}
-                      <Text style={styles.recordDate}>
-                        {new Date(record.createdAt).toLocaleString('ko-KR')}
-                      </Text>
-                      {record.status === 'local' && (
-                        <Pressable accessibilityRole="button" onPress={() => discard(record)}>
-                          <Text style={styles.discard}>전송 전 기록 삭제</Text>
-                        </Pressable>
-                      )}
-                    </View>
-                  );
-                })
-              )}
-            </View>
+                    );
+                  })
+                )}
+              </View>
+            </>
           ) : (
             <View style={styles.card}>
               <Text style={styles.cardTitle}>재고 서버 연결</Text>
@@ -630,9 +895,13 @@ const styles = StyleSheet.create({
   tabs: { flexDirection: 'row', padding: 4, borderRadius: 12, backgroundColor: '#e3ebed', marginBottom: 16 },
   tab: { flex: 1, alignItems: 'center', padding: 11, borderRadius: 9 },
   tabActive: { backgroundColor: '#fff' },
-  tabText: { color: '#627a80', fontWeight: '700', fontSize: 13 },
+  tabText: { color: '#627a80', fontWeight: '700', fontSize: 13.5 },
   tabTextActive: { color: '#123b42' },
   card: { padding: 20, borderRadius: 18, backgroundColor: '#fff', borderColor: '#e6eff0', borderWidth: 1 },
+  historyCard: { marginTop: 16 },
+  historyHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
+  historyTitle: { fontSize: 16, fontWeight: '800', color: '#17363d' },
+  historySub: { color: '#70858a', fontSize: 12, marginTop: 2 },
   cardTitle: { fontSize: 19, fontWeight: '800', color: '#17363d' },
   subtitle: { color: '#70858a', marginTop: 6, marginBottom: 20, fontSize: 13, lineHeight: 19 },
   numberHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 7 },
@@ -641,19 +910,22 @@ const styles = StyleSheet.create({
   qrButton: { borderColor: '#b8d9d5', borderWidth: 1, borderRadius: 9, paddingHorizontal: 12, paddingVertical: 7, alignSelf: 'flex-start' },
   qrText: { color: '#087c78', fontWeight: '800', fontSize: 13 },
   actions: { flexDirection: 'row', gap: 8 },
+  searchResultsWrap: { marginTop: 14 },
+  searchSummary: { color: '#29464d', fontSize: 13, fontWeight: '800', marginBottom: 4 },
   itemCard: { backgroundColor: '#edf8f5', borderLeftColor: '#0b8580', borderLeftWidth: 4, padding: 14, borderRadius: 12, marginTop: 12 },
   itemHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 },
   itemBadge: { color: '#0b7a74', fontSize: 11.5, fontWeight: '800' },
   itemDate: { color: '#456b67', fontSize: 11.5, fontWeight: '700' },
   itemName: { color: '#154942', fontWeight: '800', fontSize: 16.5 },
-  itemNumber: { color: '#39615c', fontSize: 12, marginTop: 2, fontWeight: '600' },
+  itemNumber: { color: '#39615c', fontSize: 12.5, marginTop: 2, fontWeight: '700' },
   statGrid: { flexDirection: 'row', gap: 8, marginTop: 10 },
   statBox: { flex: 1, backgroundColor: '#ffffff', borderRadius: 9, paddingVertical: 8, paddingHorizontal: 8, borderColor: '#cfe4df', borderWidth: 1 },
   statLabel: { color: '#5c7c78', fontSize: 10.5, fontWeight: '700' },
   statValQty: { color: '#087c78', fontSize: 16, fontWeight: '800', marginTop: 3 },
   statVal: { color: '#153a40', fontSize: 12.5, fontWeight: '800', marginTop: 4 },
-  itemNote: { color: '#39615c', marginTop: 9, fontSize: 12, lineHeight: 17 },
-  itemInfo: { color: '#39615c', marginTop: 5, fontSize: 12.5, lineHeight: 19 },
+  itemNote: { color: '#39615c', marginTop: 9, fontSize: 12.5, lineHeight: 18, fontWeight: '600' },
+  cardEditBtn: { marginTop: 10, backgroundColor: '#ffffff', borderColor: '#9fd0ca', borderWidth: 1, borderRadius: 8, paddingVertical: 8, alignItems: 'center' },
+  cardEditBtnText: { color: '#087c78', fontSize: 12.5, fontWeight: '800' },
   conflictCard: { backgroundColor: '#fef2f2', borderLeftColor: '#b91c1c', borderLeftWidth: 4, padding: 13, borderRadius: 10, marginTop: 12 },
   conflictTitle: { color: '#991b1b', fontWeight: '800', fontSize: 14, marginBottom: 4 },
   conflictBody: { color: '#b91c1c', fontWeight: '700', fontSize: 13.5, lineHeight: 20 },
@@ -664,14 +936,12 @@ const styles = StyleSheet.create({
   field: { marginTop: 17 },
   input: { backgroundColor: '#f9fbfb', borderColor: '#d6e2e3', borderWidth: 1, borderRadius: 10, paddingHorizontal: 13, paddingVertical: 11, fontSize: 15, color: '#18363c', minHeight: 48 },
   multiline: { minHeight: 76, textAlignVertical: 'top' },
-  quickRow: { flexDirection: 'row', gap: 8, marginTop: 9 },
-  quickBtn: { flex: 1, backgroundColor: '#edf5f6', borderRadius: 8, paddingVertical: 8, alignItems: 'center', borderColor: '#cfe0e2', borderWidth: 1 },
-  quickBtnText: { color: '#164d54', fontWeight: '800', fontSize: 13 },
   helper: { color: '#788b8e', fontSize: 12, marginTop: 6 },
   primary: { backgroundColor: '#087c78', borderRadius: 11, padding: 15, marginTop: 22, alignItems: 'center' },
   primaryText: { color: '#fff', fontSize: 15, fontWeight: '800' },
   disabled: { opacity: 0.45 },
-  empty: { textAlign: 'center', color: '#819397', padding: 36 },
+  empty: { textAlign: 'center', color: '#819397', padding: 28 },
+  emptyCompact: { textAlign: 'center', color: '#819397', paddingVertical: 18, fontSize: 13 },
   record: { paddingVertical: 14, borderTopColor: '#e7eeee', borderTopWidth: 1 },
   recordTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   recordNumber: { fontWeight: '800', color: '#17363d', fontSize: 15.5 },
@@ -689,4 +959,28 @@ const styles = StyleSheet.create({
   close: { color: '#fff', padding: 7, fontWeight: '700' },
   camera: { flex: 1 },
   scannerHelp: { color: '#fff', textAlign: 'center', padding: 22 },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(12, 34, 40, 0.48)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  modalCard: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: '#ffffff',
+    borderRadius: 16,
+    padding: 22,
+    borderColor: '#dce8ea',
+    borderWidth: 1,
+  },
+  modalTitle: { fontSize: 17, fontWeight: '800', color: '#12303a', marginBottom: 10 },
+  modalMessage: { fontSize: 15, color: '#29464d', lineHeight: 22, marginBottom: 20 },
+  modalBtnRow: { flexDirection: 'row', gap: 10 },
+  modalBtn: { flex: 1, borderRadius: 10, paddingVertical: 13, alignItems: 'center' },
+  modalBtnPrimary: { backgroundColor: '#087c78' },
+  modalBtnPrimaryText: { color: '#ffffff', fontSize: 15, fontWeight: '800' },
+  modalBtnSecondary: { backgroundColor: '#edf2f4', borderColor: '#d0dce0', borderWidth: 1 },
+  modalBtnSecondaryText: { color: '#39555c', fontSize: 15, fontWeight: '800' },
 });

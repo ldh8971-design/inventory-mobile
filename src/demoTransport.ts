@@ -27,6 +27,13 @@ export type LookupResult =
   | { status: 'ambiguous'; message: string; candidates?: CandidateItem[] }
   | { status: 'new_item'; message: string; parsed?: { display: string; is_full: boolean } };
 
+export type SearchResult = {
+  status: 'ok';
+  query: string;
+  count: number;
+  items: InventoryItem[];
+};
+
 const configKey = 'inventory_connection_v2';
 const legacyConfigKey = 'inventory_demo_connection_v1';
 
@@ -167,6 +174,13 @@ export async function findItem(connection: Connection, number: string): Promise<
     return appsScriptCall<LookupResult>(connection, 'item', { number });
   }
   return restCall<LookupResult>(connection, '/item?number=' + encodeURIComponent(number));
+}
+
+export async function searchItems(connection: Connection, query: string): Promise<SearchResult> {
+  if (isAppsScriptUrl(connection.url)) {
+    return appsScriptCall<SearchResult>(connection, 'search', { query });
+  }
+  return restCall<SearchResult>(connection, '/search?query=' + encodeURIComponent(query));
 }
 
 export function makeTransport(connection: Connection): Transport {

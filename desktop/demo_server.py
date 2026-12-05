@@ -104,6 +104,14 @@ def make_handler(config):
                 with lock:
                     if parsed.path == '/verify':
                         self.send_json(200, {'mode': config['mode']})
+                    elif parsed.path == '/search':
+                        query = parse_qs(parsed.query).get('query', [''])[0]
+                        rows = (
+                            config['relay_snapshot']
+                            if config['relay_mode']
+                            else engine.read_workbook_rows(config['workbook'])
+                        )
+                        self.send_json(200, engine.search_inventory(rows, query))
                     elif parsed.path == '/item':
                         number = parse_qs(parsed.query).get('number', [''])[0]
                         rows = (
