@@ -89,6 +89,10 @@ class InventoryPCDashboard(tk.Tk):
         self.local_server = None
         self.local_thread = None
         self.last_poll = 0.0
+        self.last_poll_wall = 0.0
+        self.last_tick_wall = time.time()
+        self.wake_sync_at = None
+        self.wake_retries_left = 0
         self.last_snapshot_sig = None
         self.filter_mode = 'all'
         self.jobs = {}
@@ -472,6 +476,17 @@ class InventoryPCDashboard(tk.Tk):
         threading.Thread(target=worker, daemon=True).start()
 
     def _drain_events(self):
+        now_wall = time.time()
+        now_mono = time.monotonic()
+        wall_gap = now_wall - self.last_tick_wall
+        self.last_tick_wall = now_wall
+
+        # Detect Windows Sleep/Hibernate wake-up (wall clock jumped >= 15s between 250ms ticks)
+        if self.running and self.cfg.get('mode') == 'relay' and wall_gap >= 15.0:
+            self.wake_sync_at = now_mono + 3.0
+            self.wake_retries_left = 3
+            self.status_var.set('절전 복귀 감지 · 3초 후 자동 반영')
+
         try:
             while True:
                 kind, val = self.events.get_nowait()
@@ -481,13 +496,23 @@ class InventoryPCDashboard(tk.Tk):
                 elif kind == 'sync_ok':
                     self.busy = False
                     self.last_poll = time.monotonic()
+                    self.last_poll_wall = time.time()
+                    self.wake_sync_at = None
+                    self.wake_retries_left = 0
                     self.checked_var.set(datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
                     self.status_var.set('원격 중계(LTE/5G) 수신 실행 중' if self.running else '동기화 완료')
                     self.refresh_history()
                 elif kind == 'sync_err':
                     self.busy = False
                     self.last_poll = time.monotonic()
-                    self.status_var.set('중계 연결 확인 필요')
+                    self.last_poll_wall = time.time()
+                    if self.running and self.wake_retries_left > 0:
+                        self.wake_retries_left -= 1
+                        self.wake_sync_at = time.monotonic() + 8.0
+                        self.status_var.set('절전 복귀 네트워크 확인 중 (8초 후 재시도)')
+                    else:
+                        self.wake_sync_at = None
+                        self.status_var.set('중계 연결 확인 필요')
                     self.detail_var.set('원격 중계 동기화 오류:\n\n' + val)
                     self.detail_label.configure(fg=RED)
                 if self.closing and not self.busy:
@@ -498,8 +523,12 @@ class InventoryPCDashboard(tk.Tk):
             pass
 
         if self.running and self.cfg.get('mode') == 'relay' and not self.busy:
-            interval = max(3, int(self.cfg.get('poll_seconds', 5)))
-            if time.monotonic() - self.last_poll >= interval:
+            interval = max(3, int(self.cfg.get('poll_seconds', 60)))
+            if self.wake_sync_at is not None:
+                if now_mono >= self.wake_sync_at:
+                    self.wake_sync_at = None
+                    self.sync_now()
+            elif (now_mono - self.last_poll >= interval) or (now_wall - self.last_poll_wall >= interval):
                 self.sync_now()
         self.after(250, self._drain_events)
 

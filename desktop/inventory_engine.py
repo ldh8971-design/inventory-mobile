@@ -426,7 +426,7 @@ def export_history_workbook(db, output_path):
     ws_ok = wb.active
     ws_ok.title = '최신화 내역'
     ws_ok.append([
-        '구분', '처리 시작일시', '요청 ID', 'Full 재고번호',
+        '구분', '처리 시작일시', '요청 ID', '재고번호',
         '변경 전 품명', '변경 후 품명',
         '변경 전 수량', '변경 후 수량', '수량 변동',
         '변경 전 위치', '변경 후 위치', '위치 변동',
