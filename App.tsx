@@ -15,6 +15,7 @@ import {
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import {
   CONFLICT_MESSAGE,
+  extractQrInventoryNumber,
   formatDisplayNote,
   formatLocation,
   inventoryNumber,
@@ -176,7 +177,8 @@ export default function App() {
   }
 
   // [재고 검색]: 4+ chars partial search returning ALL matching rows
-  async function runSearch(value: string) {
+  // When triggered by QR scan and no registered item exists, runs the exact same 2-step registration prompt!
+  async function runSearch(value: string, options?: { fromQr?: boolean }) {
     const reqSeq = ++searchSequence.current;
     setSearchResult(null);
     setSearchBusy(true);
@@ -189,6 +191,19 @@ export default function App() {
       const res = await searchItems(activeConnection.current, parsed.query);
       if (reqSeq !== searchSequence.current) return;
       setSearchResult(res);
+
+      if (options?.fromQr && res.count === 0) {
+        const check = await findItem(activeConnection.current, parsed.query);
+        if (reqSeq !== searchSequence.current) return;
+        if (check.status === 'conflict') {
+          showAlert('재고번호 확인요망', check.message || CONFLICT_MESSAGE);
+        } else if (check.status === 'new_item') {
+          setForm({ ...initial, number: parsed.query });
+          setLookupResult(check);
+          setNewItemConfirmed(false);
+          setUnregisteredStep('confirm');
+        }
+      }
     } catch (error) {
       if (reqSeq === searchSequence.current) {
         showAlert('재고 검색', error instanceof Error ? error.message : '재고번호를 확인하세요.');
@@ -263,17 +278,17 @@ export default function App() {
     const target = scanningFor;
     setScanningFor(null);
     try {
-      const number = inventoryNumber(data);
+      const number = extractQrInventoryNumber(data);
       if (target === 'search') {
         setSearchQuery(number);
-        void runSearch(number);
+        void runSearch(number, { fromQr: true });
       } else {
         setNewItemConfirmed(false);
         setForm(old => ({ ...old, number }));
         void lookupForEdit(number);
       }
     } catch {
-      showAlert('재고번호 확인', 'QR코드에서 재고번호를 읽지 못했습니다. 재고번호를 직접 입력해 주세요.');
+      showAlert('재고번호 확인', 'QR코드에서 재고번호 13자리를 읽지 못했습니다. 재고번호를 직접 입력해 주세요.');
     }
   }
 
@@ -442,18 +457,41 @@ export default function App() {
     return (
       <SafeAreaView style={styles.scanner}>
         <View style={styles.scannerHeader}>
-          <Text style={styles.scannerTitle}>재고 QR코드 스캔</Text>
-          <Pressable accessibilityRole="button" onPress={() => setScanningFor(null)}>
+          <View>
+            <Text style={styles.scannerEyebrow}>SAMHO PRECISION</Text>
+            <Text style={styles.scannerTitle}>
+              {scanningFor === 'search' ? '재고 검색 QR 스캔' : '재고 수정 QR 스캔'}
+            </Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            style={styles.closeBtn}
+            onPress={() => setScanningFor(null)}
+          >
             <Text style={styles.close}>닫기</Text>
           </Pressable>
         </View>
-        <CameraView
-          style={styles.camera}
-          facing="back"
-          barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-          onBarcodeScanned={({ data }) => handleScanned(data)}
-        />
-        <Text style={styles.scannerHelp}>제품 라벨의 QR코드를 화면 중앙에 맞춰 주세요.</Text>
+        <View style={styles.cameraWrap}>
+          <CameraView
+            style={styles.camera}
+            facing="back"
+            barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+            onBarcodeScanned={({ data }) => handleScanned(data)}
+          />
+          <View pointerEvents="none" style={styles.scanOverlay}>
+            <View style={styles.scanFrame}>
+              <View style={[styles.corner, styles.cornerTL]} />
+              <View style={[styles.corner, styles.cornerTR]} />
+              <View style={[styles.corner, styles.cornerBL]} />
+              <View style={[styles.corner, styles.cornerBR]} />
+            </View>
+            <Text style={styles.scanGuideBadge}>재고번호 13자리 자동 추출</Text>
+          </View>
+        </View>
+        <View style={styles.scannerFooter}>
+          <Text style={styles.scannerHelp}>제품 라벨의 QR코드를 화면 중앙 사각형 안에 맞춰 주세요.</Text>
+          <Text style={styles.scannerSubHelp}>영문 품명·사이즈·무게는 제외하고 재고번호 13자리만 자동 인식합니다.</Text>
+        </View>
       </SafeAreaView>
     );
   }
@@ -660,7 +698,7 @@ export default function App() {
                     {isNewItemMode ? (
                       <Text style={styles.req}> *13자리 필수</Text>
                     ) : (
-                      <Text style={styles.req}> *끝 9자리 필수</Text>
+                      <Text style={styles.req}> *끝 9자리 필수 입력</Text>
                     )}
                   </Text>
                   <View style={styles.actions}>
@@ -960,11 +998,24 @@ const styles = StyleSheet.create({
   recordDate: { color: '#84969a', fontSize: 11.5, marginTop: 6 },
   discard: { color: '#8d5951', marginTop: 10, fontSize: 12, fontWeight: '700' },
   scanner: { flex: 1, backgroundColor: '#102a30' },
-  scannerHeader: { padding: 20, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  scannerTitle: { color: '#fff', fontWeight: '800', fontSize: 18 },
-  close: { color: '#fff', padding: 7, fontWeight: '700' },
+  scannerHeader: { paddingHorizontal: 20, paddingVertical: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  scannerEyebrow: { color: '#5eead4', fontSize: 10.5, fontWeight: '800', letterSpacing: 1.8 },
+  scannerTitle: { color: '#fff', fontWeight: '800', fontSize: 18, marginTop: 2 },
+  closeBtn: { backgroundColor: 'rgba(255,255,255,0.14)', borderRadius: 9, paddingHorizontal: 14, paddingVertical: 8 },
+  close: { color: '#fff', fontWeight: '800', fontSize: 13.5 },
+  cameraWrap: { flex: 1, position: 'relative', overflow: 'hidden', backgroundColor: '#09181c' },
   camera: { flex: 1 },
-  scannerHelp: { color: '#fff', textAlign: 'center', padding: 22 },
+  scanOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, justifyContent: 'center', alignItems: 'center' },
+  scanFrame: { width: 248, height: 248, position: 'relative' },
+  corner: { position: 'absolute', width: 34, height: 34, borderColor: '#2dd4bf' },
+  cornerTL: { top: 0, left: 0, borderTopWidth: 4, borderLeftWidth: 4, borderTopLeftRadius: 10 },
+  cornerTR: { top: 0, right: 0, borderTopWidth: 4, borderRightWidth: 4, borderTopRightRadius: 10 },
+  cornerBL: { bottom: 0, left: 0, borderBottomWidth: 4, borderLeftWidth: 4, borderBottomLeftRadius: 10 },
+  cornerBR: { bottom: 0, right: 0, borderBottomWidth: 4, borderRightWidth: 4, borderBottomRightRadius: 10 },
+  scanGuideBadge: { marginTop: 20, backgroundColor: 'rgba(16, 42, 48, 0.82)', color: '#99f6e4', paddingHorizontal: 14, paddingVertical: 7, borderRadius: 20, fontSize: 12.5, fontWeight: '700', overflow: 'hidden' },
+  scannerFooter: { paddingHorizontal: 22, paddingVertical: 20, alignItems: 'center' },
+  scannerHelp: { color: '#fff', textAlign: 'center', fontSize: 14.5, fontWeight: '700' },
+  scannerSubHelp: { color: '#99b8bc', textAlign: 'center', fontSize: 12, marginTop: 6 },
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(12, 34, 40, 0.48)',

@@ -51,14 +51,35 @@ def compact_number(value):
 
 
 def format_full_number(raw_or_compact):
-    """Preserve user hyphenated Full number, or format plain 13-char NSN as XXXX-XXXXXXXXX."""
+    """Normalize any 13-char stock number (with or without hyphens) as XXXX-XXXXXXXXX (14 chars)."""
     cleaned = text(raw_or_compact).upper()
-    if '-' in cleaned:
-        return cleaned
     compact = compact_number(cleaned)
     if len(compact) == 13:
         return f'{compact[:4]}-{compact[4:]}'
     return cleaned
+
+
+def extract_qr_inventory_number(raw_value):
+    """Extract only the 13-char stock number from multi-field or fixed-width warehouse QR payloads."""
+    raw = text(raw_value).upper()
+    if not raw:
+        return None
+    m = re.match(r'^([A-Z0-9]{13})\d{7}[A-Z]{2}', raw)
+    if m:
+        return format_full_number(m.group(1))
+    m = re.search(r'(?:^|[^A-Z0-9])(\d{4})-([A-Z0-9]{9})(?=$|[^A-Z0-9])', raw)
+    if m:
+        return f'{m.group(1)}-{m.group(2)}'
+    m = re.search(r'(?:^|[^A-Z0-9])(\d{4})-([A-Z0-9]{2})-([A-Z0-9]{3})-([A-Z0-9]{4})(?=$|[^A-Z0-9])', raw)
+    if m:
+        return f'{m.group(1)}-{m.group(2)}{m.group(3)}{m.group(4)}'
+    m = re.search(r'(?:^|[\s,;/|:=()\[\]])(\d{4}[A-Z0-9]{9})(?=$|[\s,;/|:=()\[\]])', raw)
+    if m:
+        return format_full_number(m.group(1))
+    m = re.match(r'^(\d{4}[A-Z0-9]{9})(?=\s|[A-Z]{2,}|$)', raw)
+    if m:
+        return format_full_number(m.group(1))
+    return None
 
 
 def parse_search_query(value):
@@ -66,10 +87,10 @@ def parse_search_query(value):
     raw = text(value).upper()
     if not raw:
         raise InventoryError('검색할 재고번호를 입력하세요.')
-    label = re.match(r'^([A-Z0-9]{13})\d{7}[A-Z]{2}', raw)
-    if label:
-        code13 = label.group(1)
-        return {'raw': f'{code13[:4]}-{code13[4:]}', 'compact': code13}
+    if re.search(r'\s', raw) or re.match(r'^([A-Z0-9]{13})\d{7}[A-Z]{2}', raw):
+        qr_code = extract_qr_inventory_number(raw)
+        if qr_code:
+            return {'raw': qr_code, 'compact': compact_number(qr_code)}
     compact = compact_number(raw)
     if len(compact) < 4:
         raise InventoryError('재고번호는 4자리 이상 입력하세요.')
@@ -108,24 +129,24 @@ def parse_inventory_number(value):
     raw = text(value).upper()
     if not raw:
         raise InventoryError('재고번호를 입력하세요.')
-    # Existing warehouse QR labels: 13-char stock number + 7-digit qty + 2-letter unit + ...
-    label = re.match(r'^([A-Z0-9]{13})\d{7}[A-Z]{2}', raw)
-    if label:
-        code13 = label.group(1)
-        return {
-            'display': f'{code13[:4]}-{code13[4:]}',
-            'compact': code13,
-            'suffix9': code13[-9:],
-            'is_full': True,
-        }
+    if re.search(r'\s', raw) or re.match(r'^([A-Z0-9]{13})\d{7}[A-Z]{2}', raw):
+        qr_code = extract_qr_inventory_number(raw)
+        if qr_code:
+            comp = compact_number(qr_code)
+            return {
+                'display': qr_code,
+                'compact': comp,
+                'suffix9': comp[-9:],
+                'is_full': True,
+            }
     if not re.fullmatch(r'(?:[A-Z0-9]{9}|[A-Z0-9]{13}|[A-Z0-9]+(?:-[A-Z0-9]+)+)', raw):
-        raise InventoryError('재고 수정 시 재고번호 13자리 또는 마지막 9자리를 모두 입력하세요.')
+        raise InventoryError('재고 수정 시 재고번호 13자리(하이픈 포함 14자리) 또는 마지막 9자리를 모두 입력하세요.')
     compact = raw.replace('-', '')
     if len(compact) < 9:
         raise InventoryError('재고 수정 시 재고번호 마지막 9자리를 모두 입력하세요.')
     is_full = len(compact) > 9
     return {
-        'display': format_full_number(raw) if is_full else compact,
+        'display': format_full_number(raw) if len(compact) == 13 else (format_full_number(raw) if is_full else compact),
         'compact': compact,
         'suffix9': compact[-9:],
         'is_full': is_full,

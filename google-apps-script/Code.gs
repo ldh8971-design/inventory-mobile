@@ -90,27 +90,45 @@ function safeEqual_(a, b) {
   return diff === 0;
 }
 
+function extractQrCode13_(raw) {
+  const s = String(raw || '').trim().toUpperCase();
+  if (!s) return null;
+  let m = s.match(/^([A-Z0-9]{13})\d{7}[A-Z]{2}/);
+  if (m) return m[1].slice(0, 4) + '-' + m[1].slice(4);
+  m = s.match(/(?:^|[^A-Z0-9])(\d{4})-([A-Z0-9]{9})(?=$|[^A-Z0-9])/);
+  if (m) return m[1] + '-' + m[2];
+  m = s.match(/(?:^|[^A-Z0-9])(\d{4})-([A-Z0-9]{2})-([A-Z0-9]{3})-([A-Z0-9]{4})(?=$|[^A-Z0-9])/);
+  if (m) return m[1] + '-' + m[2] + m[3] + m[4];
+  m = s.match(/(?:^|[\s,;/|:=()[\]])(\d{4}[A-Z0-9]{9})(?=$|[\s,;/|:=()[\]])/);
+  if (m) return m[1].slice(0, 4) + '-' + m[1].slice(4);
+  m = s.match(/^(\d{4}[A-Z0-9]{9})(?=\s|[A-Z]{2,}|$)/);
+  if (m) return m[1].slice(0, 4) + '-' + m[1].slice(4);
+  return null;
+}
+
 function parseInventoryNumber_(value) {
   const raw = String(value || '').trim().toUpperCase();
   if (!raw) throw new Error('재고번호를 입력하세요.');
 
-  const label = raw.match(/^([A-Z0-9]{13})\d{7}[A-Z]{2}/);
-  if (label) {
-    const code13 = label[1];
-    return {
-      display: code13.slice(0, 4) + '-' + code13.slice(4),
-      compact: code13,
-      suffix9: code13.slice(-9),
-      is_full: true,
-    };
+  if (/\s/.test(raw) || /^([A-Z0-9]{13})\d{7}[A-Z]{2}/.test(raw)) {
+    const qrCode = extractQrCode13_(raw);
+    if (qrCode) {
+      const code13 = qrCode.replace(/-/g, '');
+      return {
+        display: qrCode,
+        compact: code13,
+        suffix9: code13.slice(-9),
+        is_full: true,
+      };
+    }
   }
   if (!/^(?:[A-Z0-9]{9}|[A-Z0-9]{13}|[A-Z0-9]+(?:-[A-Z0-9]+)+)$/.test(raw)) {
-    throw new Error('재고번호 끝 9자리 또는 하이픈이 포함된 전체(Full) 재고번호를 입력하세요.');
+    throw new Error('재고번호 13자리(하이픈 포함 14자리) 또는 마지막 9자리를 입력하세요.');
   }
   const compact = raw.replace(/-/g, '');
-  if (compact.length < 9) throw new Error('재고번호가 너무 짧습니다.');
+  if (compact.length < 9) throw new Error('재고번호 마지막 9자리를 모두 입력하세요.');
   const isFull = compact.length > 9;
-  const display = (isFull && raw.indexOf('-') === -1 && compact.length === 13)
+  const display = compact.length === 13
     ? (compact.slice(0, 4) + '-' + compact.slice(4))
     : raw;
   return {
@@ -201,10 +219,12 @@ function handleItemSearch_(ss, rawQuery) {
   if (!raw) throw new Error('검색할 재고번호를 입력하세요.');
   let qRaw = raw;
   let qCompact = raw.replace(/[^A-Z0-9]/g, '');
-  const label = raw.match(/^([A-Z0-9]{13})\d{7}[A-Z]{2}/);
-  if (label) {
-    qCompact = label[1];
-    qRaw = qCompact.slice(0, 4) + '-' + qCompact.slice(4);
+  if (/\s/.test(raw) || /^([A-Z0-9]{13})\d{7}[A-Z]{2}/.test(raw)) {
+    const qrCode = extractQrCode13_(raw);
+    if (qrCode) {
+      qRaw = qrCode;
+      qCompact = qrCode.replace(/-/g, '');
+    }
   }
   if (qCompact.length < 4) {
     throw new Error('재고번호는 4자리 이상 입력하세요.');

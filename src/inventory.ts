@@ -15,6 +15,51 @@ export type ParsedInventoryNumber = {
 
 export const CONFLICT_MESSAGE = '동일한 제품으로 추정되는 제품이 있으나, 재고번호가 다름. 확인요망';
 
+export function formatCode13(compact13: string): string {
+  return `${compact13.slice(0, 4)}-${compact13.slice(4)}`;
+}
+
+/**
+ * Extract ONLY the 13-character inventory number (formatted as XXXX-XXXXXXXXX, 14 chars with hyphen)
+ * from any warehouse QR payload containing stock number, English item name, size, weight, unit, etc.
+ */
+export function extractQrInventoryNumber(rawValue: string): string {
+  const input = rawValue.trim().toUpperCase();
+  if (!input) throw new Error('QR코드 내용을 읽지 못했습니다.');
+
+  // 1. Fixed-width defense warehouse QR: 13-char stock number + 7-digit qty + 2-letter unit (+ size/weight)
+  const fixedLabel = input.match(/^([A-Z0-9]{13})\d{7}[A-Z]{2}/);
+  if (fixedLabel) {
+    return formatCode13(fixedLabel[1]);
+  }
+
+  // 2. Hyphenated 4-9 format (14 chars including hyphen) anywhere in multi-line/delimited QR payload
+  const hyphen49 = input.match(/(?:^|[^A-Z0-9])(\d{4})-([A-Z0-9]{9})(?=$|[^A-Z0-9])/);
+  if (hyphen49) {
+    return `${hyphen49[1]}-${hyphen49[2]}`;
+  }
+
+  // 3. NATO 4-2-3-4 format (16 chars with 3 hyphens, 13 alphanumeric chars) anywhere in QR payload
+  const hyphenNato = input.match(/(?:^|[^A-Z0-9])(\d{4})-([A-Z0-9]{2})-([A-Z0-9]{3})-([A-Z0-9]{4})(?=$|[^A-Z0-9])/);
+  if (hyphenNato) {
+    return `${hyphenNato[1]}-${hyphenNato[2]}${hyphenNato[3]}${hyphenNato[4]}`;
+  }
+
+  // 4. Plain 13-char stock number token (4 digits + 9 alphanumerics) separated from English name/size/weight
+  const plainToken = input.match(/(?:^|[\s,;/|:=()[\]])(\d{4}[A-Z0-9]{9})(?=$|[\s,;/|:=()[\]])/);
+  if (plainToken) {
+    return formatCode13(plainToken[1]);
+  }
+
+  // 5. Leading 13-char stock number directly followed by English letters or whitespace
+  const leadingCode = input.match(/^(\d{4}[A-Z0-9]{9})(?=\s|[A-Z]{2,}|$)/);
+  if (leadingCode) {
+    return formatCode13(leadingCode[1]);
+  }
+
+  throw new Error('QR코드에서 재고번호 13자리를 읽지 못했습니다. 재고번호를 직접 입력해 주세요.');
+}
+
 /**
  * Parse a search query on the [재고 검색] tab.
  * Allows any partial inventory number with 4 or more alphanumeric characters (or a warehouse QR label).
@@ -23,13 +68,13 @@ export function parseSearchQuery(value: string): { query: string; compact: strin
   const input = value.trim().toUpperCase();
   if (!input) throw new Error('검색할 재고번호를 입력하세요.');
 
-  const label = input.match(/^([A-Z0-9]{13})\d{7}[A-Z]{2}/);
-  if (label) {
-    const code13 = label[1];
-    return {
-      query: `${code13.slice(0, 4)}-${code13.slice(4)}`,
-      compact: code13,
-    };
+  if (/\s/.test(input) || /^([A-Z0-9]{13})\d{7}[A-Z]{2}/.test(input)) {
+    try {
+      const code = extractQrInventoryNumber(input);
+      return { query: code, compact: code.replaceAll('-', '') };
+    } catch {
+      // fall through to normal partial search validation
+    }
   }
 
   const compact = input.replace(/[^A-Z0-9]/g, '');
@@ -41,26 +86,26 @@ export function parseSearchQuery(value: string): { query: string; compact: strin
 
 /**
  * Parse an inventory number on the [재고 수정] tab.
- * Strictly requires at least the last 9 characters (or a 13-character number / QR label).
+ * Strictly requires at least the last 9 characters (or a 13-character number: 13 digits/alphanum, 14 chars with hyphen).
  */
 export function parseInventoryNumber(value: string): ParsedInventoryNumber {
   const input = value.trim().toUpperCase();
   if (!input) throw new Error('재고번호를 입력하세요.');
 
-  // Existing warehouse QR labels: 13-character stock number followed by 7-digit quantity and 2-letter unit.
-  const label = input.match(/^([A-Z0-9]{13})\d{7}[A-Z]{2}/);
-  if (label) {
-    const code13 = label[1];
+  // Multi-field / fixed-width warehouse QR payload -> extract only the 13-char stock number
+  if (/\s/.test(input) || /^([A-Z0-9]{13})\d{7}[A-Z]{2}/.test(input)) {
+    const code = extractQrInventoryNumber(input);
+    const compact = code.replaceAll('-', '');
     return {
-      display: `${code13.slice(0, 4)}-${code13.slice(4)}`,
-      compact: code13,
-      suffix9: code13.slice(-9),
+      display: code,
+      compact,
+      suffix9: compact.slice(-9),
       isFull: true,
     };
   }
 
   if (!/^(?:[A-Z0-9]{9}|[A-Z0-9]{13}|[A-Z0-9]+(?:-[A-Z0-9]+)+)$/.test(input)) {
-    throw new Error('재고 수정 시 재고번호 13자리 또는 마지막 9자리를 모두 입력하세요.');
+    throw new Error('재고 수정 시 재고번호 13자리(하이픈 포함 14자리) 또는 마지막 9자리를 모두 입력하세요.');
   }
   const compact = input.replaceAll('-', '');
   if (compact.length < 9) {
@@ -68,10 +113,7 @@ export function parseInventoryNumber(value: string): ParsedInventoryNumber {
   }
 
   const isFull = compact.length > 9;
-  const display =
-    isFull && !input.includes('-') && compact.length === 13
-      ? `${compact.slice(0, 4)}-${compact.slice(4)}`
-      : input;
+  const display = compact.length === 13 ? formatCode13(compact) : input;
 
   return {
     display,

@@ -97,10 +97,17 @@ export function WebQrScanner({ onScanned, onClose }: Props) {
               playsInline
             />
             <canvas ref={canvasRef} style={{ display: 'none' }} />
+            <View pointerEvents="none" style={styles.overlay}>
+              <View style={styles.frame} />
+              <Text style={styles.guideBadge}>재고번호 13자리 자동 추출</Text>
+            </View>
           </>
         )}
       </View>
-      <Text style={styles.help}>제품 라벨의 QR코드를 화면 중앙에 맞춰 주세요.</Text>
+      <View style={styles.footer}>
+        <Text style={styles.help}>제품 라벨의 QR코드를 화면 중앙 사각형 안에 맞춰 주세요.</Text>
+        <Text style={styles.subHelp}>영문 품명·사이즈·무게는 제외하고 재고번호 13자리만 자동 인식합니다.</Text>
+      </View>
     </SafeAreaView>
   );
 }
@@ -110,7 +117,12 @@ const styles = StyleSheet.create({
   header: { padding: 20, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   title: { color: '#fff', fontWeight: '800', fontSize: 18 },
   close: { color: '#fff', padding: 7, fontWeight: '700' },
-  videoWrap: { flex: 1, justifyContent: 'center', alignItems: 'center', overflow: 'hidden' },
+  videoWrap: { flex: 1, justifyContent: 'center', alignItems: 'center', overflow: 'hidden', position: 'relative', backgroundColor: '#09181c' },
+  overlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, justifyContent: 'center', alignItems: 'center' },
+  frame: { width: 240, height: 240, borderWidth: 3, borderColor: '#2dd4bf', borderRadius: 14 },
+  guideBadge: { marginTop: 18, backgroundColor: 'rgba(16, 42, 48, 0.82)', color: '#99f6e4', paddingHorizontal: 14, paddingVertical: 7, borderRadius: 20, fontSize: 12.5, fontWeight: '700' },
   err: { color: '#fecaca', textAlign: 'center', padding: 24, fontSize: 14, lineHeight: 22 },
-  help: { color: '#fff', textAlign: 'center', padding: 22 },
+  footer: { paddingHorizontal: 20, paddingVertical: 18, alignItems: 'center' },
+  help: { color: '#fff', textAlign: 'center', fontSize: 14, fontWeight: '700' },
+  subHelp: { color: '#99b8bc', textAlign: 'center', fontSize: 12, marginTop: 6 },
 });

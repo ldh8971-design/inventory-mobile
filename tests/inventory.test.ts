@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  extractQrInventoryNumber,
   formatDisplayNote,
   formatLocation,
   inventoryNumber,
@@ -73,6 +74,31 @@ test('new_item strictly requires 13-char number, name, location, and unsigned qu
   assert.equal(ok.name, '초도품 기어');
   assert.equal(ok.quantity, '12');
   assert.equal(ok.location, 'B2-3-1');
+});
+
+test('13-char inventory numbers handle 14-char hyphenated, 13-char plain, and NATO multi-hyphen without error', () => {
+  for (const raw of ['7777-123456789', '7777123456789', '7777-12-345-6789']) {
+    const parsed = parseInventoryNumber(raw);
+    assert.equal(parsed.compact, '7777123456789');
+    assert.equal(parsed.compact.length, 13);
+    assert.equal(parsed.display, '7777-123456789'); // 14 chars including hyphen
+    assert.equal(parsed.isFull, true);
+    const validated = validateChange(
+      { number: raw, name: '신규품목', quantity: '10', location: 'A1-1', note: '' },
+      'new_item',
+    );
+    assert.equal(validated.number, '7777-123456789');
+  }
+});
+
+test('QR scanner extracts ONLY the 13-char stock number from payloads with English name, size, and weight', () => {
+  assert.equal(extractQrInventoryNumber('28150097281060000001EA82             18.5'), '2815-009728106');
+  assert.equal(extractQrInventoryNumber('3020-019670372\nSPROCKET,REMOTE CONTROL\n120x80x30 18.5kg'), '3020-019670372');
+  assert.equal(extractQrInventoryNumber('2815009728106 SPROCKET,DRIVE 120X80X30 18.5'), '2815-009728106');
+  assert.equal(extractQrInventoryNumber('2815-00-972-8106 GEAR,BEVEL 50*40*20 3.2'), '2815-009728106');
+  assert.equal(extractQrInventoryNumber('NSN:2815009728106/NAME:VALVE/SIZE:100X50/WT:12.5'), '2815-009728106');
+  assert.equal(extractQrInventoryNumber('2540-37A124086 CAM,LOADER 50x30 2.4'), '2540-37A124086');
+  assert.throws(() => extractQrInventoryNumber('https://example.test/invalid'));
 });
 
 test('display helpers strip delivery dates while keeping notes and showing 없음 for empty locations', () => {
